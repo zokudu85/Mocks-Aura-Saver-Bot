@@ -127,6 +127,7 @@ BASE_URIS = {
     "sbipopre19": "https://u1.oliveboard.in/exams/tests/?c=sbipopre19&testid={test_id}",
     "sbiposecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiposecpre&testid={test_id}",
     "sbiposecmains": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiposecmains&os=1&testid={test_id}",
+    "sbipopre22": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
 }
 
 def _is_olive(url):
@@ -322,7 +323,7 @@ async def send_test(event, url, caption, exam, test_id):
     return "ok"
 
 
-MAX_TESTS = 30     # max tests per /fetch command
+MAX_TESTS = 40     # max tests per /fetch command
 GAP_SECONDS = 2    # pause between tests (keeps Telegram and your Oliveboard account safe)
 
 
