@@ -3,6 +3,7 @@
 import os
 import re
 import asyncio
+import random
 import requests
 from threading import Thread
 from urllib.parse import urljoin, urlparse, parse_qs
@@ -78,14 +79,14 @@ def exam_label(key):
     return EXAM_NAMES.get(key, str(key).upper())
 
 
-async def post_header(event, label):
+async def post_header(event, label, pin=None):
     """Bold exam-name message (pinned). It stands in for the /fetch message that gets deleted."""
     try:
         m = await event.respond(f"**{label}**")
     except Exception as e:
         print("could not post header:", repr(e))
         return None
-    if PIN_EXAM and m is not None:
+    if (PIN_EXAM if pin is None else pin) and m is not None:
         try:
             await m.pin(notify=False)
         except Exception as e:
@@ -686,6 +687,206 @@ async def list_codes(event):
         os.remove(path)
 
 
+# ===== AUTO-FETCH (watch) =====
+# The bot looks at every banking exam's list page at a fixed interval. A test that shows up as attempted
+# is fetched and posted by itself. Turn it on with the Render variable WATCH=1 (or /watch on).
+import json
+
+SSC_EXAMS = {"cgl1", "chsl", "chsl2", "sscmts", "ntpc1", "ntpc2", "rrbalp1", "rrbalp2", "rrbgrpd"}
+try:
+    WATCH_SECONDS = max(30, int(os.getenv("WATCH_SECONDS", "60") or 60))   # every exam is checked this often
+except ValueError:
+    WATCH_SECONDS = 60
+WATCH_ON = os.getenv("WATCH", "0") == "1"
+try:
+    WATCH_CHAT = int(os.getenv("WATCH_CHAT", "") or 0) or (sorted(ALLOWED_CHATS)[0] if ALLOWED_CHATS else OWNER_ID)
+except ValueError:
+    WATCH_CHAT = OWNER_ID
+WATCH_FILE = "watch_state.json"
+LIST_PAGES = ("https://u1.oliveboard.in/tests/?c={c}&i=banking", "https://u1.oliveboard.in/tests/?c={c}&i=1")
+_watch = {"task": None, "state": None, "tries": {}, "variant": {}}
+
+
+class ChatSender:
+    """Stands in for a message event so send_test() can post into a chat without any command."""
+
+    def __init__(self, chat):
+        self.chat_id = chat
+        self.sender_id = OWNER_ID
+        self.id = 0
+        self.is_channel = chat < -1000000000000
+
+    async def respond(self, text, file=None, **kw):
+        return await bot.send_message(self.chat_id, text, file=file, **kw)
+
+    async def reply(self, text, **kw):
+        return await self.respond(text, **kw)
+
+    async def get_chat(self):
+        return await bot.get_entity(self.chat_id)
+
+
+def watch_targets():
+    """(fetch-name, c= code) for every banking exam in BASE_URIS, one per code."""
+    seen, out = set(), []
+    for key, tpl in BASE_URIS.items():
+        m = re.search(r"[?&]c=(\w+)", tpl)
+        if key in SSC_EXAMS or not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        out.append((key, m.group(1)))
+    return out
+
+
+def _load_state():
+    if _watch["state"] is None:
+        try:
+            with open(WATCH_FILE, encoding="utf-8") as f:
+                _watch["state"] = {k: set(v) for k, v in json.load(f).items()}
+        except Exception:
+            _watch["state"] = {}
+    return _watch["state"]
+
+
+def _save_state():
+    try:
+        with open(WATCH_FILE, "w", encoding="utf-8") as f:
+            json.dump({k: sorted(v) for k, v in (_watch["state"] or {}).items()}, f)
+    except Exception as e:
+        print("could not save watch state:", repr(e))
+
+
+def scan_list_page(code):
+    """Blocking. Returns ({test_id: attempted?}, 'ok') or (None, 'login'/'error') for one exam's list page."""
+    order = list(LIST_PAGES)
+    pref = _watch["variant"].get(code)
+    if pref is not None:
+        order.insert(0, order.pop(pref))
+    last = "error"
+    for idx_in, tpl in enumerate(order):
+        r = get_page(tpl.format(c=code))
+        if r is None or urlparse(r.url).netloc != "u1.oliveboard.in":
+            return None, "login"
+        found = {}
+        for m in re.finditer(r"""(?:href|onclick|data-href|data-url|data-link)\s*=\s*["']([^"']*)["']""", r.text, re.I):
+            link = m.group(1)
+            t = re.search(r"[?&]testid=(\d+)", link)
+            c = re.search(r"[?&]c=([A-Za-z0-9_]+)", link)
+            if not t or (c and c.group(1) != code):
+                continue
+            done = bool(re.search(r"analysis|solution|result", link, re.I))
+            found[t.group(1)] = found.get(t.group(1), False) or done
+        if found:
+            _watch["variant"][code] = LIST_PAGES.index(tpl)
+            return found, "ok"
+        last = "empty"
+    return None, last
+
+
+async def watch_once(sender, announce_new=True):
+    """One pass over all banking exams. Returns a list of report lines."""
+    state = _load_state()
+    report = []
+    targets = watch_targets()
+    gap = max(2.0, WATCH_SECONDS / max(1, len(targets)))
+    for n, (key, code) in enumerate(targets):
+        try:
+            found, why = await asyncio.to_thread(scan_list_page, code)
+        except Exception as e:
+            found, why = None, f"error: {str(e)[:50]}"
+        if found is None:
+            report.append(f"{key} ({code}): list page nahi padh paya ({why})")
+            if why == "login":
+                report.append("LOGIN")
+                break
+        else:
+            attempted = {t for t, d in found.items() if d}
+            report.append(f"{key} ({code}): {len(found)} tests mile, {len(attempted)} attempted")
+            known = state.get(code)
+            if known is None:                      # first look at this exam: remember, do not send old tests
+                state[code] = set(attempted)
+                _save_state()
+            elif announce_new:
+                for tid in sorted(attempted - known, key=int):
+                    ok = await watch_fetch(sender, key, code, tid)
+                    if ok:
+                        known.add(tid)
+                        _save_state()
+        if n + 1 < len(targets):
+            await asyncio.sleep(gap * (0.8 + 0.4 * random.random()))
+    return report
+
+
+async def watch_fetch(sender, key, code, tid):
+    k = f"{code}:{tid}"
+    _watch["tries"][k] = _watch["tries"].get(k, 0) + 1
+    await post_header(sender, f"{exam_label(key)}  |  Test {tid}", pin=False)
+    caption = (
+        "**📕 Test Name: {test_name}**\n"
+        f"**🆔 Test ID: {tid}**\n"
+        "**✅ Type: Offline mock + result**\n\n__**Powered by @Dark_V1rus**__"
+    )
+    result = await send_test(sender, BASE_URIS[key].format(test_id=tid), caption, key, tid)
+    if result == "ok":
+        return True
+    if _watch["tries"][k] >= 5:                     # give up quietly after 5 tries
+        await bot.send_message(sender.chat_id, f"Auto-fetch: {exam_label(key)} Test {tid} 5 baar try karke nahi aaya. Hath se /fetch {key} {tid} chalao.")
+        return True
+    return False
+
+
+async def watch_loop():
+    sender = ChatSender(WATCH_CHAT)
+    while True:
+        try:
+            report = await watch_once(sender)
+            if "LOGIN" in report:
+                await bot.send_message(WATCH_CHAT, "Auto-fetch ruk gaya: Login page aaya. Cookies expire ho gayi hain. Naya AUTH_CODE daalo, phir /watch on.")
+                _watch["task"] = None
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print("watch loop error:", repr(e))
+        await asyncio.sleep(5)
+
+
+def watch_start():
+    if _watch["task"] is None or _watch["task"].done():
+        _watch["task"] = bot.loop.create_task(watch_loop())
+        return True
+    return False
+
+
+@bot.on(events.NewMessage(pattern=r"/watch(?: (\w+))?"))
+async def watch_cmd(event):
+    """/watch on | off | status | test"""
+    if not allowed(event):
+        await notice(event, "Not allowed", reply=True)
+        return
+    try:
+        arg = (event.pattern_match.group(1) or "status").lower()
+        if arg == "on":
+            started = watch_start()
+            await event.respond(f"Auto-fetch {'chalu' if started else 'pehle se chalu'}. Har {WATCH_SECONDS} second mein saare banking exams check honge. Pehli baar purane attempted tests nahi bheje jayenge, sirf naye.")
+        elif arg == "off":
+            if _watch["task"] is not None:
+                _watch["task"].cancel()
+                _watch["task"] = None
+            await event.respond("Auto-fetch band.")
+        elif arg == "test":
+            rep = await watch_once(ChatSender(event.chat_id), announce_new=False)
+            await event.respond("Auto-fetch test (kuch bheja nahi):\n" + "\n".join(x for x in rep if x != "LOGIN"))
+        else:
+            running = _watch["task"] is not None and not _watch["task"].done()
+            await event.respond(f"Auto-fetch: {'chalu' if running else 'band'}. Har {WATCH_SECONDS} sec. Exams: {len(watch_targets())}. Chat: {WATCH_CHAT}")
+    finally:
+        await remove_command(event)
+
+
+# ===== AUTO-FETCH END =====
+
+
 # ===== COMBINE START (sections + result page) =====
 import base64
 import json
@@ -1128,6 +1329,8 @@ def run_web():
 Thread(target=run_web, daemon=True).start()
 
 # Run the bot
+if WATCH_ON:
+    watch_start()
 print("Bot started...")
 bot.run_until_disconnected()
 
