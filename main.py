@@ -56,6 +56,94 @@ async def notice(event, text, reply=False):
     return m
 
 
+# Delete the /fetch message you typed; a bold exam-name message takes its place and is pinned.
+# Set DELETE_COMMANDS / PIN_EXAM to 0 in Render variables to turn them off.
+DELETE_COMMANDS = os.getenv("DELETE_COMMANDS", "1") != "0"
+PIN_EXAM = os.getenv("PIN_EXAM", "1") != "0"
+
+# Nice names for the pinned exam-name message. Add your own lines: "fetch-name": "Name to show".
+# Anything not listed shows the /fetch name in capitals.
+EXAM_NAMES = {
+    "sbipo": "SBI PO",
+    "sbipopre19": "SBI PO Prelims 2019",
+    "sbipopre22": "SBI PO Prelims 2022",
+    "sbiclerkpre2020": "SBI Clerk Prelims 2020",
+    "sbiclerkpre2022": "SBI Clerk Prelims 2022",
+    "sbiclerkmain": "SBI Clerk Mains",
+    "ibpsclerkmain": "IBPS Clerk Mains",
+}
+
+
+def exam_label(key):
+    return EXAM_NAMES.get(key, str(key).upper())
+
+
+async def post_header(event, label):
+    """Bold exam-name message (pinned). It stands in for the /fetch message that gets deleted."""
+    try:
+        m = await event.respond(f"**{label}**")
+    except Exception as e:
+        print("could not post header:", repr(e))
+        return None
+    if PIN_EXAM and m is not None:
+        try:
+            await m.pin(notify=False)
+        except Exception as e:
+            print("could not pin:", repr(e))
+    return m
+
+
+async def remove_command(event):
+    """Delete the command message you typed (channels/groups: the bot needs the 'Delete messages' right)."""
+    if not DELETE_COMMANDS or not allowed(event):
+        return
+    try:
+        await event.delete()
+    except Exception as e:
+        print("could not delete command:", repr(e))
+
+
+async def msg_link(event, msg_id):
+    """A link that jumps to a message of this chat. Channel/supergroup: t.me link. Private chat: tg:// link."""
+    cid = event.chat_id
+    if getattr(event, "is_channel", False):
+        try:
+            chat = await event.get_chat()
+            if getattr(chat, "username", None):
+                return f"https://t.me/{chat.username}/{msg_id}"
+        except Exception:
+            pass
+        if cid is not None and cid < -1000000000000:
+            return f"https://t.me/c/{-cid - 1000000000000}/{msg_id}"
+        return None
+    if cid is not None and cid > 0:
+        return f"tg://openmessage?user_id={cid}&message_id={msg_id}"
+    return None
+
+
+async def send_summary(event, msg, ids, info):
+    """Final message of a batch: Done/failed lines + 'Test N (name)' list, each one a link to its file."""
+    rows = []
+    for t in ids:
+        if t in info:
+            mid, title = info[t]
+            link = await msg_link(event, mid)
+            label = htmllib.escape(f"Test {t} ({title})")
+            rows.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
+    lines = ["<b>" + htmllib.escape(msg) + "</b>"]
+    if rows:
+        lines += ["", "📌 <b>Tests</b>"] + rows
+    chunk, size = [], 0
+    for ln in lines:
+        if chunk and size + len(ln) > 3500:
+            await event.respond("\n".join(chunk), parse_mode="html", link_preview=False)
+            chunk, size = [], 0
+        chunk.append(ln)
+        size += len(ln) + 1
+    if chunk:
+        await event.respond("\n".join(chunk), parse_mode="html", link_preview=False)
+
+
 # Initialize the Telethon client
 bot = TelegramClient("olive_bot", API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 
@@ -125,9 +213,9 @@ BASE_URIS = {
     "sbiclsecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiclsecpre&testid={test_id}",
     "sbipo": "https://u1.oliveboard.in/exams/tests/?c=sbipo&testid={test_id}",
     "sbipopre19": "https://u1.oliveboard.in/exams/tests/?c=sbipopre19&testid={test_id}",
+    "sbipopre22": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
     "sbiposecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiposecpre&testid={test_id}",
     "sbiposecmains": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiposecmains&os=1&testid={test_id}",
-    "sbipopre22": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
 }
 
 def _is_olive(url):
@@ -259,18 +347,38 @@ def fetch_test_page(url):
     return None, tried
 
 
-async def send_test(event, url, caption, exam, test_id):
+async def _fail(event, reasons, test_id, msg, short, code="fail"):
+    """Batch (/fetch 1-30): remember a one-line reason for the final summary. Single test: say it now."""
+    if reasons is not None:
+        reasons[test_id] = short
+    else:
+        await notice(event, msg)
+    return code
+
+
+def _ranges(ids):
+    """['11','12','13','15'] -> '11-13, 15'"""
+    nums = sorted({int(i) for i in ids if str(i).isdigit()})
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+async def send_test(event, url, caption, exam, test_id, reasons=None, info=None):
     """Attempted test -> ONE offline HTML (all sections + result page) that never sends anything to Oliveboard."""
     su = solution_url(url)
     if not su:
-        await notice(event, "Link mein c= aur testid= chahiye.")
-        return "fail"
+        return await _fail(event, reasons, test_id, "Link mein c= aur testid= chahiye.", "link mein c= ya testid= nahi")
     try:
         sol = await asyncio.to_thread(get_page, su)
         sol.raise_for_status()
     except requests.exceptions.RequestException as e:
-        await notice(event, f"Failed to fetch test {test_id}: {e}")
-        return "fail"
+        return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}: {e}", f"network error ({str(e)[:60]})")
     if urlparse(sol.url).netloc != "u1.oliveboard.in":
         await notice(event, "Login page aaya. Cookies expire ho gayi hain, naya AUTH_CODE daalo.")
         return "login"
@@ -279,16 +387,16 @@ async def send_test(event, url, caption, exam, test_id):
     try:
         response, tried = await asyncio.to_thread(fetch_test_page, url)
     except requests.exceptions.RequestException as e:
-        await notice(event, f"Failed to fetch test {test_id}: {e}")
-        return "fail"
+        return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}: {e}", f"network error ({str(e)[:60]})")
     if response is None:
-        await notice(
-            event,
+        return await _fail(
+            event, reasons, test_id,
             f"Test {test_id}: Oliveboard ne asli test page nahi diya (khali page aaya). "
             "Exam code ya test number galat ho sakta hai, ya ye test aapke account mein khula nahi hai. "
             "Pehle wahi test browser mein khol ke dekho. Khulta hai toh /raw <link> se file bhejo.",
+            "Oliveboard ne asli test page nahi diya",
+            code="nopage",
         )
-        return "fail"
     if urlparse(response.url).netloc != "u1.oliveboard.in":
         await notice(event, "Login page aaya. Cookies expire ho gayi hain, naya AUTH_CODE daalo.")
         return "login"
@@ -306,8 +414,7 @@ async def send_test(event, url, caption, exam, test_id):
             html = await asyncio.to_thread(build_basic, response.text, url)
         except Exception as e:
             print("build failed:", repr(e))
-            await notice(event, f"Test {test_id}: offline file nahi ban payi ({e}).")
-            return "fail"
+            return await _fail(event, reasons, test_id, f"Test {test_id}: offline file nahi ban payi ({e}).", f"offline file nahi ban payi ({str(e)[:70]})")
         if not note:
             note = "\n\n⚠️ Solution abhi nahi mila: file mein sirf questions hain (answers/solution nahi). Sectional test ho toh sirf section 1. Test Oliveboard par attempt karke dobara /fetch karo, tab poori file banegi."
 
@@ -317,7 +424,9 @@ async def send_test(event, url, caption, exam, test_id):
     with open(file_name, "w", encoding="utf-8") as f:
         f.write(html)
     try:
-        await event.respond(caption, file=file_name)
+        sent = await event.respond(caption, file=file_name)
+        if info is not None and getattr(sent, "id", None):
+            info[test_id] = (sent.id, title)
     finally:
         os.remove(file_name)
     return "ok"
@@ -343,6 +452,13 @@ def parse_ids(text):
 @bot.on(events.NewMessage(pattern=r"/fetch (\w+) ([\d,\s-]+)"))
 async def fetch_exam(event):
     """/fetch exam 1   or   /fetch exam 1,2,3   or   /fetch exam 1-6"""
+    try:
+        await _do_fetch(event)
+    finally:
+        await remove_command(event)
+
+
+async def _do_fetch(event):
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
@@ -359,7 +475,11 @@ async def fetch_exam(event):
         await notice(event, f"Ek baar mein max {MAX_TESTS} tests. Pehle {MAX_TESTS} bhej raha hoon.")
         ids = ids[:MAX_TESTS]
 
-    done, failed = [], []
+    await post_header(event, f"{exam_label(exam)}  |  Tests {_ranges(ids)}")
+    done, failed, skipped = [], [], []
+    reasons = {} if len(ids) > 1 else None
+    info = {}
+    miss = 0
     for n, test_id in enumerate(ids, 1):
         url = BASE_URIS[exam].format(test_id=test_id)
         caption = (
@@ -367,12 +487,18 @@ async def fetch_exam(event):
             f"**🆔 Test ID: {test_id}**\n"
             "**✅ Type: Offline mock + result**\n\n__**Powered by @Dark_V1rus**__"
         )
-        result = await send_test(event, url, caption, exam, test_id)
+        result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
             done.append(test_id)
+            miss = 0
         else:
             failed.append(test_id)
+            miss = miss + 1 if result == "nopage" else 0
         if result == "login":
+            skipped = ids[n:]
+            break
+        if miss >= 3 and n < len(ids):
+            skipped = ids[n:]
             break
         if n < len(ids):
             await asyncio.sleep(GAP_SECONDS)
@@ -380,20 +506,37 @@ async def fetch_exam(event):
     if len(ids) > 1:
         msg = f"Done: {len(done)}/{len(ids)}"
         if failed:
-            msg += "\nNahi aaye: " + ", ".join(failed)
-        await event.respond(msg)
+            by = {}
+            for t in failed:
+                by.setdefault((reasons or {}).get(t, "login/cookies"), []).append(t)
+            msg += "\nNahi aaye:"
+            for why, lst in by.items():
+                msg += f"\n• {_ranges(lst)}: {why}"
+        if skipped:
+            msg += f"\nRuk gaya: lagatar 3 tests ke page nahi mile, baaki ({_ranges(skipped)}) try nahi kiye."
+            msg += "\nYe tests exist hi na karte hon ya account mein khule na hon, ya Oliveboard ne kuch der rok diya ho sakta hai. Thodi der baad ek test akela try karo."
+        await send_summary(event, msg, ids, info)
 
 
 @bot.on(events.NewMessage(pattern=r"/url (https://u1\.oliveboard\.in/\S+)"))
 async def fetch_url(event):
     """Fetches the question paper from a full Oliveboard test link."""
+    try:
+        await _do_url(event)
+    finally:
+        await remove_command(event)
+
+
+async def _do_url(event):
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
     url = event.pattern_match.group(1)
     caption = "**📕 Test Name: {test_name}**\n**✅ Type: Offline mock + result**\n\n__**Powered by Banking Aura**__"
     q = parse_qs(urlparse(url).query)
-    await send_test(event, url, caption, q.get("c", ["test"])[0], q.get("testid", ["x"])[0])
+    code, tid = q.get("c", ["test"])[0], q.get("testid", ["x"])[0]
+    await post_header(event, f"{exam_label(code)}  |  Test {tid}")
+    await send_test(event, url, caption, code, tid)
 
 
 DEFAULT_BASE_URL = "https://u1.oliveboard.in/exams/tests/"
