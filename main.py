@@ -517,7 +517,7 @@ async def _do_fetch(event):
         caption = (
             "**🐊 Test Name: {test_name}**\n"
             f"**🌟 Test ID: {test_id}**\n"
-            "**🛑 Type: For Re-Attempted**\n\n__**Powered by @TOP_BANKERS**__"
+            "**🛑 Type: For Re-Attempt**\n\n_**👉Powered by @TOP_BANKERS**__"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
@@ -564,7 +564,7 @@ async def _do_url(event):
         await notice(event, "Not allowed", reply=True)
         return
     url = event.pattern_match.group(1)
-    caption = "**🫆 Test Name: {test_name}**\n**🌟 Type:FOR RE-ATTEMPT **\n\n__**🪖Powered by @TOP_BANKERS**__"
+    caption = "**🫆 Test Name: {test_name}**\n**🌟 Type:FOR RE-ATTEMPT **\n\n_**🪖Powered by @TOP_BANKERS**__"
     q = parse_qs(urlparse(url).query)
     code, tid = q.get("c", ["test"])[0], q.get("testid", ["x"])[0]
     await post_header(event, f"{exam_label(code)}  |  Test {tid}")
