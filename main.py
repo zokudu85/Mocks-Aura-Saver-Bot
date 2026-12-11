@@ -133,7 +133,7 @@ async def send_summary(event, msg, ids, info):
             rows.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
     lines = ["<b>" + htmllib.escape(msg) + "</b>"]
     if rows:
-        lines += ["", "📌 <b>Tests</b>"] + rows
+        lines += ["", "📌 <b>🛑🗿Tests</b>"] + rows
     chunk, size = [], 0
     for ln in lines:
         if chunk and size + len(ln) > 3500:
@@ -437,7 +437,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             html = await asyncio.to_thread(build_combined, response.text, sol.text, url)
         except Exception as e:
             print("combined failed:", repr(e))
-            note = f"\n\n⚠️ Solution page se poori file nahi ban payi ({e}). Isliye sirf questions wali file bheji hai."
+            note = f"\n\n ⚠️🚨 Solution page se poori file nahi ban payi ({e}). Isliye sirf questions wali file bheji hai."
     if html is None:
         try:
             html = await asyncio.to_thread(build_basic, response.text, url)
@@ -445,10 +445,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             print("build failed:", repr(e))
             return await _fail(event, reasons, test_id, f"Test {test_id}: offline file nahi ban payi ({e}).", f"offline file nahi ban payi ({str(e)[:70]})")
         if not note:
-            note = "\n\n⚠️ Solutions aren't ready yet—this file only has questions without answers or explanations.
- * Sectional tests: Only Section 1 is captured at first.
- * Next step: Attempt the test and run /fetch again to get the full file with solutions.
-"
+            note = "\n\n⚠️️🚨 Solutions aren't ready yet—this file only has questions without answers or explanations.Sectional tests: Only Section 1 is captured at first, Next step: Attempt the test and run /fetch again to get the full file with solutions."
 
     title = test_title(response.text, exam, test_id)
     file_name = f"{title}@TOP_BANKERS.html"
@@ -518,9 +515,9 @@ async def _do_fetch(event):
     for n, test_id in enumerate(ids, 1):
         url = BASE_URIS[exam].format(test_id=test_id)
         caption = (
-            "**📕 Test Name: {test_name}**\n"
-            f"**🆔 Test ID: {test_id}**\n"
-            "**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
+            "**🐊 Test Name: {test_name}**\n"
+            f"**🌟 Test ID: {test_id}**\n"
+            "**🛑 Type: For Re-Attempted**\n\n__**Powered by @TOP_BANKERS**__"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
@@ -567,7 +564,7 @@ async def _do_url(event):
         await notice(event, "Not allowed", reply=True)
         return
     url = event.pattern_match.group(1)
-    caption = "**📕 Test Name: {test_name}**\n**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
+    caption = "**🫆 Test Name: {test_name}**\n**🌟 Type:FOR RE-ATTEMPT **\n\n__**🪖Powered by @TOP_BANKERS**__"
     q = parse_qs(urlparse(url).query)
     code, tid = q.get("c", ["test"])[0], q.get("testid", ["x"])[0]
     await post_header(event, f"{exam_label(code)}  |  Test {tid}")
