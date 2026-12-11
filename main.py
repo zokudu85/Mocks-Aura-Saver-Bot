@@ -517,7 +517,7 @@ async def _do_fetch(event):
         caption = (
             "**🐊 Test Name: {test_name}**\n"
             f"**🌟 Test ID: {test_id}**\n"
-            "**🛑 Type: For Re-Attempt**\n\n_**👉Powered by @TOP_BANKERS**__"
+            "**🛑 Type: For Re-Attempt**\n**👉Powered by @TOP_BANKER**"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
@@ -564,7 +564,7 @@ async def _do_url(event):
         await notice(event, "Not allowed", reply=True)
         return
     url = event.pattern_match.group(1)
-    caption = "**🫆 Test Name: {test_name}**\n**🌟 Type:FOR RE-ATTEMPT **\n\n_**🪖Powered by @TOP_BANKERS**__"
+    caption = "**🫆 Test Name: {test_name}**\n**🌟 Type:FOR RE-ATTEMPT **\n**🪖Powered by @TOP_BANKER**"
     q = parse_qs(urlparse(url).query)
     code, tid = q.get("c", ["test"])[0], q.get("testid", ["x"])[0]
     await post_header(event, f"{exam_label(code)}  |  Test {tid}")
@@ -573,7 +573,7 @@ async def _do_url(event):
 
 DEFAULT_BASE_URL = "https://u1.oliveboard.in/exams/tests/"
 
-WATERMARK_TEXT = "@TOP_BANKERS"
+WATERMARK_TEXT = "@TOP_BANKER"
 WATERMARK_HTML = """<style>
 #ba-watermark{position:fixed;inset:0;z-index:2147483000;pointer-events:none;overflow:hidden;display:flex;align-items:center;justify-content:center;user-select:none}
 #ba-watermark span{font-family:Arial,Helvetica,sans-serif;font-weight:800;font-size:9vw;letter-spacing:.05em;white-space:nowrap;color:rgba(0,0,0,.07);transform:rotate(-30deg)}
@@ -853,9 +853,9 @@ async def watch_fetch(sender, key, code, tid):
     _watch["tries"][k] = _watch["tries"].get(k, 0) + 1
     await post_header(sender, f"{exam_label(key)}  |  Test {tid}", pin=False)
     caption = (
-        "**📕 Test Name: {test_name}**\n"
-        f"**🆔 Test ID: {tid}**\n"
-        "**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
+        "**🐊 Test Name: {test_name}**\n"
+        f"**🌟 Test ID: {tid}**\n"
+        "**🛑 Type: OFFLINE MOCK **\n**🗿Powered by @TOP_BANKER**"
     )
     result = await send_test(sender, BASE_URIS[key].format(test_id=tid), caption, key, tid)
     if result == "ok":
