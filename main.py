@@ -158,7 +158,7 @@ async def start(event):
         "Many tests: `/fetch exam 1,2,3` or `/fetch exam 1-6`\n"
         "Or send `/url <full test link>`\n\n"
         "**__Example: `/fetch ntpc1 1`__**\n\n"
-        "__**Powered by Banking Aura**__"
+        "__**Powered by @TOP_BANKERS**__"
     )
 
 
@@ -289,8 +289,8 @@ def test_title(html, exam, test_id):
 
 
 def file_name_for(html, exam, test_id):
-    """File name: '<test name>@Dark_V1rus.html'."""
-    return f"{test_title(html, exam, test_id)}@Dark_V1rus.html"
+    """File name: '<test name>@TOP_BANKERS.html'."""
+    return f"{test_title(html, exam, test_id)}@TOP_BANKERS.html"
 
 
 
@@ -420,7 +420,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             note = "\n\n⚠️ Solution abhi nahi mila: file mein sirf questions hain (answers/solution nahi). Sectional test ho toh sirf section 1. Test Oliveboard par attempt karke dobara /fetch karo, tab poori file banegi."
 
     title = test_title(response.text, exam, test_id)
-    file_name = f"{title}@Dark_V1rus.html"
+    file_name = f"{title}@TOP_BANKERS.html"
     caption = caption.replace("{test_name}", title) + note
     with open(file_name, "w", encoding="utf-8") as f:
         f.write(html)
@@ -486,7 +486,7 @@ async def _do_fetch(event):
         caption = (
             "**📕 Test Name: {test_name}**\n"
             f"**🆔 Test ID: {test_id}**\n"
-            "**✅ Type: Offline mock + result**\n\n__**Powered by @Dark_V1rus**__"
+            "**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
@@ -533,7 +533,7 @@ async def _do_url(event):
         await notice(event, "Not allowed", reply=True)
         return
     url = event.pattern_match.group(1)
-    caption = "**📕 Test Name: {test_name}**\n**✅ Type: Offline mock + result**\n\n__**Powered by Banking Aura**__"
+    caption = "**📕 Test Name: {test_name}**\n**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
     q = parse_qs(urlparse(url).query)
     code, tid = q.get("c", ["test"])[0], q.get("testid", ["x"])[0]
     await post_header(event, f"{exam_label(code)}  |  Test {tid}")
@@ -542,7 +542,7 @@ async def _do_url(event):
 
 DEFAULT_BASE_URL = "https://u1.oliveboard.in/exams/tests/"
 
-WATERMARK_TEXT = "BANKING AURA"
+WATERMARK_TEXT = "@TOP_BANKERS"
 WATERMARK_HTML = """<style>
 #ba-watermark{position:fixed;inset:0;z-index:2147483000;pointer-events:none;overflow:hidden;display:flex;align-items:center;justify-content:center;user-select:none}
 #ba-watermark span{font-family:Arial,Helvetica,sans-serif;font-weight:800;font-size:9vw;letter-spacing:.05em;white-space:nowrap;color:rgba(0,0,0,.07);transform:rotate(-30deg)}
@@ -824,7 +824,7 @@ async def watch_fetch(sender, key, code, tid):
     caption = (
         "**📕 Test Name: {test_name}**\n"
         f"**🆔 Test ID: {tid}**\n"
-        "**✅ Type: Offline mock + result**\n\n__**Powered by @Dark_V1rus**__"
+        "**✅ Type: Offline mock + result**\n\n__**Powered by @TOP_BANKERS**__"
     )
     result = await send_test(sender, BASE_URIS[key].format(test_id=tid), caption, key, tid)
     if result == "ok":
