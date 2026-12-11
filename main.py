@@ -289,7 +289,7 @@ def test_title(html, exam, test_id):
 
 
 def file_name_for(html, exam, test_id):
-    """File name: '<test name>@TOP_BANKERS.html'."""
+    """File name: '<test name>@TOP_BANKER.html'."""
     return f"{test_title(html, exam, test_id)}@TOP_BANKERS.html"
 
 
