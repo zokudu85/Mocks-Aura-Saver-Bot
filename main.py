@@ -445,7 +445,10 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             print("build failed:", repr(e))
             return await _fail(event, reasons, test_id, f"Test {test_id}: offline file nahi ban payi ({e}).", f"offline file nahi ban payi ({str(e)[:70]})")
         if not note:
-            note = "\n\n⚠️ Solution abhi nahi mila: file mein sirf questions hain (answers/solution nahi). Sectional test ho toh sirf section 1. Test Oliveboard par attempt karke dobara /fetch karo, tab poori file banegi."
+            note = "\n\n⚠️ Solutions aren't ready yet—this file only has questions without answers or explanations.
+ * Sectional tests: Only Section 1 is captured at first.
+ * Next step: Attempt the test and run /fetch again to get the full file with solutions.
+"
 
     title = test_title(response.text, exam, test_id)
     file_name = f"{title}@TOP_BANKERS.html"
