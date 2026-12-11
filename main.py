@@ -348,6 +348,34 @@ def fetch_test_page(url):
     return None, tried
 
 
+# File captions: quote block + bold serif letters (Unicode "Mathematical Bold", looks like bold Times/Georgia).
+# Telegram cannot use real fonts, so this is the closest. Set CAPTION_STYLE=0 in Render variables for the plain caption.
+CAPTION_STYLE = os.getenv("CAPTION_STYLE", "1") != "0"
+_SERIF_BOLD = {}
+for _i, _c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+    _SERIF_BOLD[_c] = chr(0x1D400 + _i)
+for _i, _c in enumerate("abcdefghijklmnopqrstuvwxyz"):
+    _SERIF_BOLD[_c] = chr(0x1D41A + _i)
+for _i, _c in enumerate("0123456789"):
+    _SERIF_BOLD[_c] = chr(0x1D7CE + _i)
+
+
+def serif_bold(text):
+    """Latin letters and digits -> bold serif letters. @handles stay plain so they remain clickable."""
+    out = []
+    for part in re.split(r"(@\w+)", text):
+        out.append(part if part.startswith("@") else "".join(_SERIF_BOLD.get(ch, ch) for ch in part))
+    return "".join(out)
+
+
+def fancy_caption(text):
+    """Caption as HTML: bold serif letters, **bold** / __italic__ kept, all inside one quote block."""
+    t = htmllib.escape(serif_bold(text), quote=False)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t, flags=re.S)
+    t = re.sub(r"__(.+?)__", r"<i>\1</i>", t, flags=re.S)
+    return "<blockquote>" + t + "</blockquote>"
+
+
 async def _fail(event, reasons, test_id, msg, short, code="fail"):
     """Batch (/fetch 1-30): remember a one-line reason for the final summary. Single test: say it now."""
     if reasons is not None:
@@ -425,7 +453,10 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     with open(file_name, "w", encoding="utf-8") as f:
         f.write(html)
     try:
-        sent = await event.respond(caption, file=file_name)
+        if CAPTION_STYLE:
+            sent = await event.respond(fancy_caption(caption), file=file_name, parse_mode="html")
+        else:
+            sent = await event.respond(caption, file=file_name)
         if info is not None and getattr(sent, "id", None):
             info[test_id] = (sent.id, title)
     finally:
