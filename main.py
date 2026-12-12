@@ -476,7 +476,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     return "ok"
 
 
-MAX_TESTS = 40     # max tests per /fetch command
+MAX_TESTS = 100     # max tests per /fetch command
 GAP_SECONDS = 2    # pause between tests (keeps Telegram and your Oliveboard account safe)
 
 
