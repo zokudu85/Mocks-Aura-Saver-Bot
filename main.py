@@ -82,7 +82,10 @@ def exam_label(key):
 async def post_header(event, label, pin=None):
     """Bold exam-name message (pinned). It stands in for the /fetch message that gets deleted."""
     try:
-        m = await event.respond(f"**{label}**")
+        if CAPTION_STYLE:
+            m = await event.respond(fancy_caption(f"**{label}**"), parse_mode="html")
+        else:
+            m = await event.respond(f"**{label}**")
     except Exception as e:
         print("could not post header:", repr(e))
         return None
@@ -124,25 +127,34 @@ async def msg_link(event, msg_id):
 
 async def send_summary(event, msg, ids, info):
     """Final message of a batch: Done/failed lines + 'Test N (name)' list, each one a link to its file."""
+    sty = serif_bold if CAPTION_STYLE else (lambda x: x)
     rows = []
     for t in ids:
         if t in info:
             mid, title = info[t]
             link = await msg_link(event, mid)
-            label = htmllib.escape(f"Test {t} ({title})")
+            label = htmllib.escape(sty(f"Test {t} ({title})"))
             rows.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
-    lines = ["<b>" + htmllib.escape(msg) + "</b>"]
+    lines = ["<b>" + htmllib.escape(sty(msg)) + "</b>"]
     if rows:
-        lines += ["", "📌 <b>🛑🗿Tests</b>"] + rows
+        lines += ["", "📌 <b>" + sty("🛑🗿Tests") + "</b>"] + rows
+    limit = 1800 if CAPTION_STYLE else 3500      # styled letters count double, so keep chunks shorter
     chunk, size = [], 0
+
+    async def flush():
+        body = "\n".join(chunk)
+        if CAPTION_STYLE:
+            body = "<blockquote>" + body + "</blockquote>"
+        await event.respond(body, parse_mode="html", link_preview=False)
+
     for ln in lines:
-        if chunk and size + len(ln) > 3500:
-            await event.respond("\n".join(chunk), parse_mode="html", link_preview=False)
+        if chunk and size + len(ln) > limit:
+            await flush()
             chunk, size = [], 0
         chunk.append(ln)
         size += len(ln) + 1
     if chunk:
-        await event.respond("\n".join(chunk), parse_mode="html", link_preview=False)
+        await flush()
 
 
 # Initialize the Telethon client
@@ -158,7 +170,7 @@ async def start(event):
         "Many tests: `/fetch exam 1,2,3` or `/fetch exam 1-6`\n"
         "Or send `/url <full test link>`\n\n"
         "**__Example: `/fetch ntpc1 1`__**\n\n"
-        "__**Powered by @TOP_BANKERS**__"
+        "__**Powered by @TOP_BANKER**__"
     )
 
 
@@ -290,7 +302,7 @@ def test_title(html, exam, test_id):
 
 def file_name_for(html, exam, test_id):
     """File name: '<test name>@TOP_BANKER.html'."""
-    return f"{test_title(html, exam, test_id)}@TOP_BANKERS.html"
+    return f"{test_title(html, exam, test_id)}@TOP_BANKER.html"
 
 
 
@@ -448,7 +460,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             note = "\n\n⚠️️🚨 Solutions aren't ready yet—this file only has questions without answers or explanations.Sectional tests: Only Section 1 is captured at first, Next step: Attempt the test and run /fetch again to get the full file with solutions."
 
     title = test_title(response.text, exam, test_id)
-    file_name = f"{title}@TOP_BANKERS.html"
+    file_name = f"{title}@TOP_BANKER.html"
     caption = caption.replace("{test_name}", title) + note
     with open(file_name, "w", encoding="utf-8") as f:
         f.write(html)
