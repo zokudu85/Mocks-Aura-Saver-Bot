@@ -569,9 +569,9 @@ async def _fetch_batch(event, exam, ids_text):
     for n, test_id in enumerate(ids, 1):
         url = BASE_URIS[exam].format(test_id=test_id)
         caption = (
-            "**[🐊 Test Name: {test_name}]**\n"
-            f"**[🌟 Test ID: {test_id}]**\n"
-            "**[🛑 Type: For Re-Attempt]**\n**[👉Powered by @TOP_BANKER]**"
+            "**🐊--->[Test Name: {test_name}]**\n"
+            f"**🌟--->[Test ID: {test_id}]**\n"
+            "**🛑--->[Type: For Re-Attempt]**\n**👉--->[ Powered by @TOP_BANKER ]**"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
