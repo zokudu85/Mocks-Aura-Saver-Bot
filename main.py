@@ -4,13 +4,14 @@ import os
 import re
 import asyncio
 import random
+import time
 import requests
 from threading import Thread
 from urllib.parse import urljoin, urlparse, parse_qs
 
 from bs4 import BeautifulSoup
 from flask import Flask
-from telethon import TelegramClient, events
+from telethon import Button, TelegramClient, events
 
 from config import API_ID, API_HASH, BOT_TOKEN, COOKIES, OWNER_ID
 
@@ -72,6 +73,12 @@ EXAM_NAMES = {
     "sbiclerkpre2022": "SBI Clerk Prelims 2022",
     "sbiclerkmain": "SBI Clerk Mains",
     "ibpsclerkmain": "IBPS Clerk Mains",
+    "licasspre": "LIC ASSISTANT PRE",
+    "practice": "PRACTICE QUESTIONS",
+    "niclpre": "NICL PRE",
+    "niclmain": "NICL MAINS",
+    "niclase": "NICL ASSISTANT PRE",
+    "licasm": "LIC ASSISTANT MAINS ",
 }
 
 
@@ -179,14 +186,24 @@ bot = TelegramClient("olive_bot", API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 @bot.on(events.NewMessage(pattern="/start"))
 async def start(event):
     """Handle /start command"""
-    await event.reply(
-        "**Welcome to the Mock Extractor Bot!**\n\n"
-        "Send `/fetch exam testid` for oliveboard\n"
-        "Many tests: `/fetch exam 1,2,3` or `/fetch exam 1-6`\n"
-        "Or send `/url <full test link>`\n\n"
-        "**__Example: `/fetch sbipo 1`__**\n\n"
-        "__**Powered by @TOP_BANKER**__"
-    )
+    lines = [
+        "<b>Welcome to the Mock Extractor Bot!</b>",
+        "",
+        "Send <code>/menu</code> to pick an exam from buttons",
+        "Send <code>/fetch exam testid</code> for oliveboard",
+        "Many tests: <code>/fetch exam 1,2,3</code> or <code>/fetch exam 1-6</code>",
+        "Or send <code>/url &lt;full test link&gt;</code>",
+        "",
+        "<b><i>Example: <code>/fetch sbipo 1</code></i></b>",
+        "",
+        "<i><b>Powered by @TOP_BANKER</b></i>",
+    ]
+    text = "\n".join(lines)
+    if CAPTION_STYLE:
+        # style only the words; <code> blocks, tags and @handles stay as they are
+        parts = re.split(r"(<code>.*?</code>|</?[a-z]+>|&[a-z]+;)", text)
+        text = "<blockquote>" + "".join(p if (p.startswith("<") or p.startswith("&")) else serif_bold(p) for p in parts) + "</blockquote>"
+    await event.reply(text, parse_mode="html")
 
 
 # --- OLIVEBOARD ---
@@ -244,6 +261,12 @@ BASE_URIS = {
     "sbipopre22": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
     "sbiposecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiposecpre&testid={test_id}",
     "sbiposecmains": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiposecmains&os=1&testid={test_id}",
+    "licasspre": "https://u1.oliveboard.in/exams/tests/combined.php?c=licap&testid={test_id}",
+    "practice": "https://u1.oliveboard.in/exams/tests/?c=practice&testid={test_id}",
+    "niclpre": "https://u1.oliveboard.in/exams/tests/combined.php?c=nicl&testid={test_id}",
+    "niclmain": "https://u1.oliveboard.in/exams/tests/combined.php?c=niclm&testid={test_id}",
+    "niclase": "https://u1.oliveboard.in/exams/tests/combined.php?c=licase&testid={test_id}",
+    "licasm": "https://u1.oliveboard.in/exams/tests/combined.php?c=licasm1&testid={test_id}",
 }
 
 def _is_olive(url):
@@ -472,7 +495,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             print("build failed:", repr(e))
             return await _fail(event, reasons, test_id, f"Test {test_id}: the offline file could not be built ({e}).", f"the offline file could not be built ({str(e)[:70]})")
         if not note:
-            note = "\n\n⚠️️🚨 Solutions aren't ready yet—this file only has questions without answers or explanations.Sectional tests: Only Section 1 is captured at first, Next step: Attempt the test and run /fetch again to get the full file with solutions."
+            note = "\n\n🚨 WITHOUT SOLUTION"
 
     title = test_title(response.text, exam, test_id)
     file_name = f"{title}@TOP_BANKER.html"
@@ -491,7 +514,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     return "ok"
 
 
-MAX_TESTS = 100     # max tests per /fetch command
+MAX_TESTS = 70     # max tests per /fetch command
 GAP_SECONDS = 2    # pause between tests (keeps Telegram and your Oliveboard account safe)
 
 
@@ -521,8 +544,12 @@ async def _do_fetch(event):
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
-    exam = event.pattern_match.group(1).lower()
-    ids = parse_ids(event.pattern_match.group(2))
+    await _fetch_batch(event, event.pattern_match.group(1).lower(), event.pattern_match.group(2))
+
+
+async def _fetch_batch(event, exam, ids_text):
+    """Fetch the tests in ids_text ('1-40', '1,2,5') for one exam and post the files and the summary."""
+    ids = parse_ids(ids_text)
 
     if exam not in BASE_URIS:
         await notice(event, "Invalid exam type! Supported types are: " + ", ".join(BASE_URIS.keys()))
@@ -571,8 +598,74 @@ async def _do_fetch(event):
             msg += "\nNot delivered:"
             for why, lst in by.items():
                 msg += f"\n• {_ranges(lst)}: {why}"
-        if skipped:
-             await send_summary(event, msg, ids, info)
+        await send_summary(event, msg, ids, info)
+
+
+# ===== MENU (exam buttons -> test range) =====
+MENU_COLUMNS = 2
+PENDING_SECONDS = 600
+_pending = {}   # chat id -> {"exam": fetch name, "prompt": message, "time": when the button was pressed}
+
+
+def menu_buttons():
+    labels = [Button.inline(exam_label(k), data=f"menu:{k}".encode()) for k in BASE_URIS]
+    return [labels[i:i + MENU_COLUMNS] for i in range(0, len(labels), MENU_COLUMNS)]
+
+
+@bot.on(events.NewMessage(pattern=r"/menu"))
+async def menu_cmd(event):
+    """/menu -> one button per exam. Press one, then send a test range such as 1-40."""
+    if not allowed(event):
+        await notice(event, "Not allowed", reply=True)
+        return
+    try:
+        await event.respond("**Select an exam**", buttons=menu_buttons())
+    finally:
+        await remove_command(event)
+
+
+@bot.on(events.CallbackQuery(pattern=rb"menu:(\w+)"))
+async def menu_click(event):
+    if not allowed(event):
+        await event.answer("Not allowed", alert=True)
+        return
+    key = event.data_match.group(1).decode()
+    if key not in BASE_URIS:
+        await event.answer("Unknown exam", alert=True)
+        return
+    await event.answer()
+    old = _pending.pop(event.chat_id, None)
+    if old and old.get("prompt") is not None:
+        try:
+            await old["prompt"].delete()
+        except Exception:
+            pass
+    prompt = await event.respond(f"**Enter Test Range**\n{exam_label(key)}  |  for example: 1-40 or 1,2,5")
+    _pending[event.chat_id] = {"exam": key, "prompt": prompt, "time": time.time()}
+
+
+@bot.on(events.NewMessage(pattern=r"^\s*\d[\d,\s-]*$"))
+async def range_reply(event):
+    """A plain range (1-40) sent after pressing an exam button fetches that exam's tests."""
+    p = _pending.get(event.chat_id)
+    if not p or not allowed(event):
+        return
+    if time.time() - p["time"] > PENDING_SECONDS:
+        _pending.pop(event.chat_id, None)
+        return
+    _pending.pop(event.chat_id, None)
+    try:
+        await _fetch_batch(event, p["exam"], event.raw_text)
+    finally:
+        await remove_command(event)
+        if p.get("prompt") is not None:
+            try:
+                await p["prompt"].delete()
+            except Exception:
+                pass
+
+
+# ===== MENU END =====
 
 
 @bot.on(events.NewMessage(pattern=r"/url (https://u1\.oliveboard\.in/\S+)"))
