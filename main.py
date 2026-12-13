@@ -125,36 +125,51 @@ async def msg_link(event, msg_id):
     return None
 
 
+def _vis_len(text):
+    """Length Telegram counts for a message: UTF-16 units of the visible text (styled letters count double)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 async def send_summary(event, msg, ids, info):
-    """Final message of a batch: Done/failed lines + 'Test N (name)' list, each one a link to its file."""
+    """Final message of a batch: ONE expandable quote with the Done/failed lines and a
+    '🐊TEST N (name)' list, each entry linking to its file. Names are shortened if needed to fit one message."""
     sty = serif_bold if CAPTION_STYLE else (lambda x: x)
-    rows = []
+    items = []
     for t in ids:
         if t in info:
             mid, title = info[t]
-            link = await msg_link(event, mid)
-            label = htmllib.escape(sty(f"Test {t} ({title})"))
-            rows.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
-    lines = ["<b>" + htmllib.escape(sty(msg)) + "</b>"]
-    if rows:
-        lines += ["", "📌 <b>" + sty("🛑🗿Tests") + "</b>"] + rows
-    limit = 1800 if CAPTION_STYLE else 3500      # styled letters count double, so keep chunks shorter
-    chunk, size = [], 0
+            items.append((t, title, await msg_link(event, mid)))
 
-    async def flush():
-        body = "\n".join(chunk)
-        if CAPTION_STYLE:
-            body = "<blockquote>" + body + "</blockquote>"
-        await event.respond(body, parse_mode="html", link_preview=False)
+    def build(label_of):
+        rows_html, rows_vis = [], []
+        for t, title, link in items:
+            visible = label_of(t, title)
+            label = htmllib.escape(visible)
+            rows_html.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
+            rows_vis.append(visible)
+        head_vis = [sty(msg), "📌 " + sty("🛑🗿Tests")]
+        lines_html = ["<b>" + htmllib.escape(sty(msg)) + "</b>"]
+        if rows_html:
+            lines_html += ["📌 <b>" + sty("🛑🗿Tests") + "</b>"] + rows_html
+        vis = _vis_len("\n".join(head_vis[: 2 if rows_html else 1] + rows_vis))
+        return "\n".join(lines_html), vis
 
-    for ln in lines:
-        if chunk and size + len(ln) > limit:
-            await flush()
-            chunk, size = [], 0
-        chunk.append(ln)
-        size += len(ln) + 1
-    if chunk:
-        await flush()
+    # Fit everything into one message (Telegram limit 4096): full style, then plain names, then shorter names.
+    ladder = [
+        lambda t, n: sty(f"🐊TEST {t} ({n})"),
+        lambda t, n: f"🐊{sty(f'TEST {t}')} ({n})",
+    ]
+    for width in (45, 35, 28, 22, 16, 10):
+        ladder.append(lambda t, n, w=width: f"🐊{sty(f'TEST {t}')} ({n if len(n) <= w else n[: w - 1] + '…'})")
+    ladder.append(lambda t, n: f"🐊{sty(f'TEST {t}')}")
+    body, vis = "", 0
+    for label_of in ladder:
+        body, vis = build(label_of)
+        if vis <= 3900:
+            break
+    if CAPTION_STYLE:
+        body = "<blockquote expandable>" + body + "</blockquote>"
+    await event.respond(body, parse_mode="html", link_preview=False)
 
 
 # Initialize the Telethon client
@@ -169,7 +184,7 @@ async def start(event):
         "Send `/fetch exam testid` for oliveboard\n"
         "Many tests: `/fetch exam 1,2,3` or `/fetch exam 1-6`\n"
         "Or send `/url <full test link>`\n\n"
-        "**__Example: `/fetch sbipo 1`__**\n\n"
+        "**__Example: `/fetch ntpc1 1`__**\n\n"
         "__**Powered by @TOP_BANKER**__"
     )
 
@@ -263,7 +278,7 @@ async def raw_page(event):
         return
     url = event.pattern_match.group(1)
     if not _is_olive(url):
-        await notice(event, "Sirf oliveboard.in ke links chalte hain.")
+        await notice(event, "Only oliveboard.in links are supported.")
         return
     try:
         r = await asyncio.to_thread(get_page, url)
@@ -414,14 +429,14 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     """Attempted test -> ONE offline HTML (all sections + result page) that never sends anything to Oliveboard."""
     su = solution_url(url)
     if not su:
-        return await _fail(event, reasons, test_id, "Link mein c= aur testid= chahiye.", "link mein c= ya testid= nahi")
+        return await _fail(event, reasons, test_id, "The link must contain c= and testid=.", "the link is missing c= or testid=")
     try:
         sol = await asyncio.to_thread(get_page, su)
         sol.raise_for_status()
     except requests.exceptions.RequestException as e:
         return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}: {e}", f"network error ({str(e)[:60]})")
     if urlparse(sol.url).netloc != "u1.oliveboard.in":
-        await notice(event, "Login page aaya. Cookies expire ho gayi hain, naya AUTH_CODE daalo.")
+        await notice(event, "Login required. Your cookies have expired. Please update AUTH_CODE with fresh cookies.")
         return "login"
     have_sol = bool(await asyncio.to_thread(parse_solution, sol.text))
 
@@ -432,14 +447,14 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     if response is None:
         return await _fail(
             event, reasons, test_id,
-            f"Test {test_id}: Oliveboard ne asli test page nahi diya (khali page aaya). "
-            "Exam code ya test number galat ho sakta hai, ya ye test aapke account mein khula nahi hai. "
-            "Pehle wahi test browser mein khol ke dekho. Khulta hai toh /raw <link> se file bhejo.",
-            "Oliveboard ne asli test page nahi diya",
+            f"Test {test_id}: Oliveboard did not return the actual test page (an empty page came back). "
+            "The exam code or test number may be wrong, or this test may not be available in your account. "
+            "Please open the same test in your browser first. If it opens there, send its link with /raw <link> and share the file.",
+            "Oliveboard did not return the test page",
             code="nopage",
         )
     if urlparse(response.url).netloc != "u1.oliveboard.in":
-        await notice(event, "Login page aaya. Cookies expire ho gayi hain, naya AUTH_CODE daalo.")
+        await notice(event, "Login required. Your cookies have expired. Please update AUTH_CODE with fresh cookies.")
         return "login"
 
     note = ""
@@ -449,13 +464,13 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
             html = await asyncio.to_thread(build_combined, response.text, sol.text, url)
         except Exception as e:
             print("combined failed:", repr(e))
-            note = f"\n\n ⚠️🚨 Solution page se poori file nahi ban payi ({e}). Isliye sirf questions wali file bheji hai."
+            note = f"\n\n ⚠️🚨 The full file could not be built from the solution page ({e}). Only the questions file has been sent."
     if html is None:
         try:
             html = await asyncio.to_thread(build_basic, response.text, url)
         except Exception as e:
             print("build failed:", repr(e))
-            return await _fail(event, reasons, test_id, f"Test {test_id}: offline file nahi ban payi ({e}).", f"offline file nahi ban payi ({str(e)[:70]})")
+            return await _fail(event, reasons, test_id, f"Test {test_id}: the offline file could not be built ({e}).", f"the offline file could not be built ({str(e)[:70]})")
         if not note:
             note = "\n\n⚠️️🚨 Solutions aren't ready yet—this file only has questions without answers or explanations.Sectional tests: Only Section 1 is captured at first, Next step: Attempt the test and run /fetch again to get the full file with solutions."
 
@@ -513,10 +528,10 @@ async def _do_fetch(event):
         await notice(event, "Invalid exam type! Supported types are: " + ", ".join(BASE_URIS.keys()))
         return
     if not ids:
-        await notice(event, "Test ID sahi likho, jaise: `/fetch " + exam + " 1,2,3` ya `/fetch " + exam + " 1-6`")
+        await notice(event, "Please enter valid test IDs, for example: `/fetch " + exam + " 1,2,3` or `/fetch " + exam + " 1-6`")
         return
     if len(ids) > MAX_TESTS:
-        await notice(event, f"Ek baar mein max {MAX_TESTS} tests. Pehle {MAX_TESTS} bhej raha hoon.")
+        await notice(event, f"A maximum of {MAX_TESTS} tests is allowed per command. Processing the first {MAX_TESTS}.")
         ids = ids[:MAX_TESTS]
 
     await post_header(event, f"{exam_label(exam)}  |  Tests {_ranges(ids)}")
@@ -553,12 +568,12 @@ async def _do_fetch(event):
             by = {}
             for t in failed:
                 by.setdefault((reasons or {}).get(t, "login/cookies"), []).append(t)
-            msg += "\nNahi aaye:"
+            msg += "\nNot delivered:"
             for why, lst in by.items():
                 msg += f"\n• {_ranges(lst)}: {why}"
         if skipped:
-            msg += f"\nRuk gaya: lagatar 3 tests ke page nahi mile, baaki ({_ranges(skipped)}) try nahi kiye."
-            msg += "\nYe tests exist hi na karte hon ya account mein khule na hon, ya Oliveboard ne kuch der rok diya ho sakta hai. Thodi der baad ek test akela try karo."
+            msg += f"\nStopped: the test page was missing for 3 tests in a row. The remaining tests ({_ranges(skipped)}) were not attempted."
+            msg += "\nThese tests may not exist, may not be available in your account, or Oliveboard may have temporarily limited requests. Please try a single test after a while."
         await send_summary(event, msg, ids, info)
 
 
@@ -703,7 +718,7 @@ async def list_codes(event):
         await notice(event, f"Failed: {e}")
         return
     if urlparse(r.url).netloc != "u1.oliveboard.in":
-        await notice(event, "Login page aaya. Cookies expire ho gayi hain, naya AUTH_CODE daalo.")
+        await notice(event, "Login required. Your cookies have expired. Please update AUTH_CODE with fresh cookies.")
         return
     soup = BeautifulSoup(r.text, "html.parser")
     found = {}
@@ -715,7 +730,7 @@ async def list_codes(event):
         if c != "tests":
             found.setdefault(c, "")
     if not found:
-        await notice(event, "Is page par koi c= code nahi mila. Doosra list page ka link do: /codes <link>")
+        await notice(event, "No c= codes were found on this page. Please send another list page link: /codes <link>")
         return
     lines = ["# c= codes found on: " + url, ""]
     lines += [f"{c}   {name}".rstrip() for c, name in found.items()]
@@ -725,7 +740,7 @@ async def list_codes(event):
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     try:
-        await event.respond(f"{len(found)} exam codes mile.", file=path)
+        await event.respond(f"{len(found)} exam codes found.", file=path)
     finally:
         os.remove(path)
 
@@ -838,13 +853,13 @@ async def watch_once(sender, announce_new=True):
         except Exception as e:
             found, why = None, f"error: {str(e)[:50]}"
         if found is None:
-            report.append(f"{key} ({code}): list page nahi padh paya ({why})")
+            report.append(f"{key} ({code}): could not read the list page ({why})")
             if why == "login":
                 report.append("LOGIN")
                 break
         else:
             attempted = {t for t, d in found.items() if d}
-            report.append(f"{key} ({code}): {len(found)} tests mile, {len(attempted)} attempted")
+            report.append(f"{key} ({code}): {len(found)} tests found, {len(attempted)} attempted")
             known = state.get(code)
             if known is None:                      # first look at this exam: remember, do not send old tests
                 state[code] = set(attempted)
@@ -873,7 +888,7 @@ async def watch_fetch(sender, key, code, tid):
     if result == "ok":
         return True
     if _watch["tries"][k] >= 5:                     # give up quietly after 5 tries
-        await bot.send_message(sender.chat_id, f"Auto-fetch: {exam_label(key)} Test {tid} 5 baar try karke nahi aaya. Hath se /fetch {key} {tid} chalao.")
+        await bot.send_message(sender.chat_id, f"Auto-fetch: {exam_label(key)} Test {tid} could not be fetched after 5 attempts. Please run /fetch {key} {tid} manually.")
         return True
     return False
 
@@ -884,7 +899,7 @@ async def watch_loop():
         try:
             report = await watch_once(sender)
             if "LOGIN" in report:
-                await bot.send_message(WATCH_CHAT, "Auto-fetch ruk gaya: Login page aaya. Cookies expire ho gayi hain. Naya AUTH_CODE daalo, phir /watch on.")
+                await bot.send_message(WATCH_CHAT, "Auto-fetch has stopped: login required. Your cookies have expired. Update AUTH_CODE and then send /watch on.")
                 _watch["task"] = None
                 return
         except asyncio.CancelledError:
@@ -911,18 +926,18 @@ async def watch_cmd(event):
         arg = (event.pattern_match.group(1) or "status").lower()
         if arg == "on":
             started = watch_start()
-            await event.respond(f"Auto-fetch {'chalu' if started else 'pehle se chalu'}. Har {WATCH_SECONDS} second mein saare banking exams check honge. Pehli baar purane attempted tests nahi bheje jayenge, sirf naye.")
+            await event.respond(f"Auto-fetch {'started' if started else 'is already running'}. All banking exams are checked every {WATCH_SECONDS} seconds. Tests that were already attempted are not sent; only newly attempted tests will be.")
         elif arg == "off":
             if _watch["task"] is not None:
                 _watch["task"].cancel()
                 _watch["task"] = None
-            await event.respond("Auto-fetch band.")
+            await event.respond("Auto-fetch stopped.")
         elif arg == "test":
             rep = await watch_once(ChatSender(event.chat_id), announce_new=False)
-            await event.respond("Auto-fetch test (kuch bheja nahi):\n" + "\n".join(x for x in rep if x != "LOGIN"))
+            await event.respond("Auto-fetch test (nothing was sent):\n" + "\n".join(x for x in rep if x != "LOGIN"))
         else:
             running = _watch["task"] is not None and not _watch["task"].done()
-            await event.respond(f"Auto-fetch: {'chalu' if running else 'band'}. Har {WATCH_SECONDS} sec. Exams: {len(watch_targets())}. Chat: {WATCH_CHAT}")
+            await event.respond(f"Auto-fetch: {'running' if running else 'stopped'}. Interval: {WATCH_SECONDS} s. Exams: {len(watch_targets())}. Chat: {WATCH_CHAT}")
     finally:
         await remove_command(event)
 
@@ -1180,7 +1195,7 @@ function showBasic(){
    '<div class="card c-na"><span>Unattempted</span><b>'+(tot-att)+'</b></div>'+
    '<div class="card"><span>Time spent</span><b>'+fmt(tt)+'</b></div></div>'+
    '<table class="st"><tr><th>Section</th><th>Questions</th><th>Attempted</th><th>Skipped</th><th>Time</th></tr>'+rows+'</table>'+
-   '<p class="sub" style="margin-top:14px">Sahi answers aur solution abhi available nahi hain, isliye score nahi nikla. Test Oliveboard par ek baar attempt karke bot se dobara mangwao, toh poora result page milega.</p>'+
+   '<p class="sub" style="margin-top:14px">Correct answers and solutions are not available yet, so no score could be calculated. Attempt this test once on Oliveboard and request it from the bot again to get the full result page.</p>'+
    '<div class="btns"><button onclick="location.reload()">Retake test</button></div>';
 }
 function show(){
@@ -1261,8 +1276,8 @@ def build_combined(part1_page, sol_html, url):
                 secs = [{"name": "Section 1", "n": n, "marks": float(n), "minutes": base_min}]
     if not secs or len(items) != sum(x["n"] for x in secs):
         raise ValueError(
-            f"solution mein {len(items)} questions mile, test ki table se {sum(x['n'] for x in secs)} "
-            f"(sections: {', '.join(x['name'] + '=' + str(x['n']) for x in secs) or 'koi nahi'})"
+            f"the solution page has {len(items)} questions but the test table lists {sum(x['n'] for x in secs)} "
+            f"(sections: {', '.join(x['name'] + '=' + str(x['n']) for x in secs) or 'none'})"
         )
     sm = re.search(r"ssnames\s*=\s*(\[[^\]]*\])", sol_html)
     try:
