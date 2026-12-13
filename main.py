@@ -570,8 +570,9 @@ async def _do_fetch(event):
                 by.setdefault((reasons or {}).get(t, "login/cookies"), []).append(t)
             msg += "\nNot delivered:"
             for why, lst in by.items():
-                msg += f"\n• {_ranges(lst)}: {why}
-        await send_summary(event, msg, ids, info)
+                msg += f"\n• {_ranges(lst)}: {why}"
+        if skipped:
+             await send_summary(event, msg, ids, info)
 
 
 @bot.on(events.NewMessage(pattern=r"/url (https://u1\.oliveboard\.in/\S+)"))
@@ -1307,7 +1308,6 @@ def build_combined(part1_page, sol_html, url):
             data_items.append({"qid": it["qid"], "s": si, "q": it["q"], "opts": it["opts"], "key": it["key"], "sol": it["sol"], "d": d})
         pos += s["n"]
     data = {"title": htmllib.escape(title), "neg": NEGATIVE_MARK, "secs": secs, "dirs": dirs, "items": data_items}
-   if skipped:
     return _wrap(pages, data, title)
 
 
