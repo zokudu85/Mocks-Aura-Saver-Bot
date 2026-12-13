@@ -1307,6 +1307,7 @@ def build_combined(part1_page, sol_html, url):
             data_items.append({"qid": it["qid"], "s": si, "q": it["q"], "opts": it["opts"], "key": it["key"], "sol": it["sol"], "d": d})
         pos += s["n"]
     data = {"title": htmllib.escape(title), "neg": NEGATIVE_MARK, "secs": secs, "dirs": dirs, "items": data_items}
+   if skipped:
     return _wrap(pages, data, title)
 
 
