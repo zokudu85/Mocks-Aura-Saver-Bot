@@ -570,10 +570,7 @@ async def _do_fetch(event):
                 by.setdefault((reasons or {}).get(t, "login/cookies"), []).append(t)
             msg += "\nNot delivered:"
             for why, lst in by.items():
-                msg += f"\n• {_ranges(lst)}: {why}"
-        if skipped:
-            msg += f"\nStopped: the test page was missing for 3 tests in a row. The remaining tests ({_ranges(skipped)}) were not attempted."
-            msg += "\nThese tests may not exist, may not be available in your account, or Oliveboard may have temporarily limited requests. Please try a single test after a while."
+                msg += f"\n• {_ranges(lst)}: {why}
         await send_summary(event, msg, ids, info)
 
 
