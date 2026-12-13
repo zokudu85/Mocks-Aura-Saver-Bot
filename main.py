@@ -180,12 +180,12 @@ bot = TelegramClient("olive_bot", API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 async def start(event):
     """Handle /start command"""
     await event.reply(
-        "**Welcome to the Mock Extractor Bot!🐊❤️**\n"
+        "**Welcome to the Mock Extractor Bot!**\n\n"
         "Send `/fetch exam testid` for oliveboard\n"
         "Many tests: `/fetch exam 1,2,3` or `/fetch exam 1-6`\n"
-        "Or send `/url <full test link>`\n"
-        "**__Example: `/fetch sbipo 1`__**\n
-        "__**🚨Powered by @TOP_BANKER**__"
+        "Or send `/url <full test link>`\n\n"
+        "**__Example: `/fetch sbipo 1`__**\n\n"
+        "__**Powered by @TOP_BANKER**__"
     )
 
 
