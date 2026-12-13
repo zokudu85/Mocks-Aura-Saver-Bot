@@ -139,7 +139,7 @@ def _vis_len(text):
 
 async def send_summary(event, msg, ids, info):
     """Final message of a batch: ONE expandable quote with the Done/failed lines and a
-    '🐊TEST N (name)' list, each entry linking to its file. Names are shortened if needed to fit one message."""
+    '[🐊TEST N (name)]' list, each entry linking to its file. Names are shortened if needed to fit one message."""
     sty = serif_bold if CAPTION_STYLE else (lambda x: x)
     items = []
     for t in ids:
@@ -569,9 +569,9 @@ async def _fetch_batch(event, exam, ids_text):
     for n, test_id in enumerate(ids, 1):
         url = BASE_URIS[exam].format(test_id=test_id)
         caption = (
-            "**🐊 Test Name: {test_name}**\n"
-            f"**🌟 Test ID: {test_id}**\n"
-            "**🛑 Type: For Re-Attempt**\n**👉Powered by @TOP_BANKER**"
+            "**[🐊 Test Name: {test_name}]**\n"
+            f"**[🌟 Test ID: {test_id}]**\n"
+            "**[🛑 Type: For Re-Attempt]**\n**[👉Powered by @TOP_BANKER]**"
         )
         result = await send_test(event, url, caption, exam, test_id, reasons, info=info)
         if result == "ok":
@@ -603,7 +603,7 @@ async def _fetch_batch(event, exam, ids_text):
 
 # ===== MENU (exam buttons -> test range) =====
 MENU_COLUMNS = 2
-PENDING_SECONDS = 600
+PENDING_SECONDS = 60
 _pending = {}   # chat id -> {"exam": fetch name, "prompt": message, "time": when the button was pressed}
 
 
@@ -971,9 +971,9 @@ async def watch_fetch(sender, key, code, tid):
     _watch["tries"][k] = _watch["tries"].get(k, 0) + 1
     await post_header(sender, f"{exam_label(key)}  |  Test {tid}", pin=False)
     caption = (
-        "**🐊 Test Name: {test_name}**\n"
-        f"**🌟 Test ID: {tid}**\n"
-        "**🛑 Type: OFFLINE MOCK **\n**🗿Powered by @TOP_BANKER**"
+        "**[🐊 Test Name: {test_name}]**\n"
+        f"**[🌟 Test ID: {tid}]**\n"
+        "**[🛑 Type: OFFLINE MOCK] **\n**[🗿Powered by @TOP_BANKER]**"
     )
     result = await send_test(sender, BASE_URIS[key].format(test_id=tid), caption, key, tid)
     if result == "ok":
