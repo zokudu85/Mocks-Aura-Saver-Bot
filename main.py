@@ -139,29 +139,36 @@ def _vis_len(text):
 
 async def send_summary(event, msg, ids, info):
     """Final message of a batch: ONE expandable quote with the Done/failed lines and a
-    '[🐊TEST N (name)]' list, each entry linking to its file. Names are shortened if needed to fit one message."""
+    '[🐊TEST N (name)]' list, each entry linking to its file. Names are shortened if needed to fit one message.
+    Very long batches (more than ~90 tests) continue in a second message because Telegram limits entities."""
     sty = serif_bold if CAPTION_STYLE else (lambda x: x)
     items = []
     for t in ids:
         if t in info:
             mid, title = info[t]
             items.append((t, title, await msg_link(event, mid)))
+    per_message = 90 if CAPTION_STYLE else 45
 
-    def build(label_of):
+    def build(chunk, first, label_of):
         rows_html, rows_vis = [], []
-        for t, title, link in items:
+        for t, title, link in chunk:
             visible = label_of(t, title)
             label = htmllib.escape(visible)
-            rows_html.append(f'<a href="{htmllib.escape(link, quote=True)}"><b>{label}</b></a>' if link else f"<b>{label}</b>")
+            inner = label if CAPTION_STYLE else f"<b>{label}</b>"      # styled letters are already bold
+            rows_html.append(f'<a href="{htmllib.escape(link, quote=True)}">{inner}</a>' if link else inner)
             rows_vis.append(visible)
-        head_vis = [sty(msg), "📌 " + sty("🛑🗿Tests")]
-        lines_html = ["<b>" + htmllib.escape(sty(msg)) + "</b>"]
+        lines_html, vis_lines = [], []
+        if first:
+            lines_html.append("<b>" + htmllib.escape(sty(msg)) + "</b>")
+            vis_lines.append(sty(msg))
         if rows_html:
-            lines_html += ["📌 <b>" + sty("🛑🗿Tests") + "</b>"] + rows_html
-        vis = _vis_len("\n".join(head_vis[: 2 if rows_html else 1] + rows_vis))
-        return "\n".join(lines_html), vis
+            lines_html.append("📌 <b>" + sty("🛑🗿Tests") + "</b>")
+            vis_lines.append("📌 " + sty("🛑🗿Tests"))
+            lines_html += rows_html
+            vis_lines += rows_vis
+        return "\n".join(lines_html), _vis_len("\n".join(vis_lines))
 
-    # Fit everything into one message (Telegram limit 4096): full style, then plain names, then shorter names.
+    # Fit each message (Telegram limit 4096): full style, then plain names, then shorter names.
     ladder = [
         lambda t, n: sty(f"🐊TEST {t} ({n})"),
         lambda t, n: f"🐊{sty(f'TEST {t}')} ({n})",
@@ -169,14 +176,17 @@ async def send_summary(event, msg, ids, info):
     for width in (45, 35, 28, 22, 16, 10):
         ladder.append(lambda t, n, w=width: f"🐊{sty(f'TEST {t}')} ({n if len(n) <= w else n[: w - 1] + '…'})")
     ladder.append(lambda t, n: f"🐊{sty(f'TEST {t}')}")
-    body, vis = "", 0
-    for label_of in ladder:
-        body, vis = build(label_of)
-        if vis <= 3900:
-            break
-    if CAPTION_STYLE:
-        body = "<blockquote expandable>" + body + "</blockquote>"
-    await event.respond(body, parse_mode="html", link_preview=False)
+
+    chunks = [items[i:i + per_message] for i in range(0, len(items), per_message)] or [[]]
+    for idx, chunk in enumerate(chunks):
+        body, vis = "", 0
+        for label_of in ladder:
+            body, vis = build(chunk, idx == 0, label_of)
+            if vis <= 3900:
+                break
+        if CAPTION_STYLE:
+            body = "<blockquote expandable>" + body + "</blockquote>"
+        await event.respond(body, parse_mode="html", link_preview=False)
 
 
 # Initialize the Telethon client
@@ -547,9 +557,11 @@ async def _do_fetch(event):
     await _fetch_batch(event, event.pattern_match.group(1).lower(), event.pattern_match.group(2))
 
 
-async def _fetch_batch(event, exam, ids_text):
-    """Fetch the tests in ids_text ('1-40', '1,2,5') for one exam and post the files and the summary."""
-    ids = parse_ids(ids_text)
+async def _fetch_batch(event, exam, ids_text=None, ids=None, limit=None):
+    """Fetch the tests in ids_text ('1-40', '1,2,5') or in the ready list ids for one exam;
+    post the files and the summary. limit overrides MAX_TESTS (used by the menu's All button)."""
+    ids = list(ids) if ids is not None else parse_ids(ids_text)
+    cap = MAX_TESTS if limit is None else limit
 
     if exam not in BASE_URIS:
         await notice(event, "Invalid exam type! Supported types are: " + ", ".join(BASE_URIS.keys()))
@@ -557,9 +569,9 @@ async def _fetch_batch(event, exam, ids_text):
     if not ids:
         await notice(event, "Please enter valid test IDs, for example: `/fetch " + exam + " 1,2,3` or `/fetch " + exam + " 1-6`")
         return
-    if len(ids) > MAX_TESTS:
-        await notice(event, f"A maximum of {MAX_TESTS} tests is allowed per command. Processing the first {MAX_TESTS}.")
-        ids = ids[:MAX_TESTS]
+    if len(ids) > cap:
+        await notice(event, f"A maximum of {cap} tests is allowed per command. Processing the first {cap}.")
+        ids = ids[:cap]
 
     await post_header(event, f"{exam_label(exam)}  |  Tests {_ranges(ids)}")
     done, failed, skipped = [], [], []
@@ -601,68 +613,180 @@ async def _fetch_batch(event, exam, ids_text):
         await send_summary(event, msg, ids, info)
 
 
-# ===== MENU (exam buttons -> test range) =====
+# ===== MENU (platform -> exam -> 1-20 / 1-40 / All) =====
+# /menu shows platform buttons. Platform -> its exams -> "1-20", "1-40", "All". The menu message deletes itself
+# after MENU_SECONDS without a tap. To add another platform, see the PLATFORMS section below.
+MENU_SECONDS = int(os.getenv("MENU_SECONDS", "60") or 60)
+ALL_LIMIT = int(os.getenv("ALL_LIMIT", "150") or 150)          # the most tests the "All" button will try
 MENU_COLUMNS = 2
-PENDING_SECONDS = 60
-_pending = {}   # chat id -> {"exam": fetch name, "prompt": message, "time": when the button was pressed}
+_menu_timers = {}                                              # (chat id, message id) -> auto-delete task
 
 
-def menu_buttons():
-    labels = [Button.inline(exam_label(k), data=f"menu:{k}".encode()) for k in BASE_URIS]
-    return [labels[i:i + MENU_COLUMNS] for i in range(0, len(labels), MENU_COLUMNS)]
+def _menu_touch(chat_id, msg_id):
+    """(Re)start the auto-delete timer of a menu message."""
+    key = (chat_id, msg_id)
+    old = _menu_timers.pop(key, None)
+    if old is not None:
+        old.cancel()
+
+    async def _kill():
+        try:
+            await asyncio.sleep(MENU_SECONDS)
+            _menu_timers.pop(key, None)
+            await bot.delete_messages(chat_id, [msg_id])
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print("could not delete the menu:", repr(e))
+
+    _menu_timers[key] = asyncio.create_task(_kill())
+
+
+def _menu_forget(chat_id, msg_id):
+    task = _menu_timers.pop((chat_id, msg_id), None)
+    if task is not None:
+        task.cancel()
+
+
+# ----- PLATFORMS -----
+# Each platform has:  label    -> text on its button
+#                     enabled  -> True shows the button in /menu
+#                     exams    -> {"fetch-name": "Button text"}  (or a function returning that dict)
+#                     fetch    -> async function(event, exam, ids): downloads the tests in ids and posts the files
+#                     all_ids  -> async function(exam) returning every test id, or None (then 1..ALL_LIMIT is tried)
+async def ob_fetch(event, exam, ids):
+    await _fetch_batch(event, exam, ids=ids, limit=ALL_LIMIT)
+
+
+async def ob_all_ids(exam):
+    """Every test id the exam's list page shows. If the page cannot be read: 1..ALL_LIMIT (it stops after 3 missing pages)."""
+    m = re.search(r"[?&]c=(\w+)", BASE_URIS[exam])
+    found = None
+    if m:
+        try:
+            found, _why = await asyncio.to_thread(scan_list_page, m.group(1))
+        except Exception:
+            found = None
+    if found:
+        return [str(i) for i in sorted(int(t) for t in found)]
+    return [str(i) for i in range(1, ALL_LIMIT + 1)]
+
+
+def _ob_exams():
+    return {k: exam_label(k) for k in BASE_URIS}      # every exam in BASE_URIS becomes a button
+
+
+async def not_set_up(event, exam, ids):
+    await notice(event, "This platform is not set up yet.")
+
+
+PLATFORMS = {
+    "ob": {"label": "OB", "enabled": True, "exams": _ob_exams, "fetch": ob_fetch, "all_ids": ob_all_ids},
+}
+
+# Slots 2 to 6 are ready but hidden. To use one: set "label", put your exams in "exams", point "fetch" at your own
+# async function, and change "enabled" to True. Example (a second platform called Testbook):
+#
+# async def fetch_testbook(event, exam, ids):
+#     for test_id in ids:
+#         ...download this test and send it with: await event.respond("caption", file="file.html")
+#
+# PLATFORMS["p2"] = {"label": "Testbook", "enabled": True,
+#                    "exams": {"sscmain": "SSC CGL Mains", "bankpo": "Bank PO"},
+#                    "fetch": fetch_testbook, "all_ids": None}
+for _n in range(2, 7):
+    PLATFORMS[f"p{_n}"] = {"label": f"Platform {_n}", "enabled": False, "exams": {}, "fetch": not_set_up, "all_ids": None}
+
+
+def _exams_of(platform):
+    ex = platform["exams"]
+    return dict(ex() if callable(ex) else ex)
+
+
+def _rows(buttons):
+    return [buttons[i:i + MENU_COLUMNS] for i in range(0, len(buttons), MENU_COLUMNS)]
+
+
+def _view_platforms():
+    buttons = [Button.inline(p["label"], data=f"m:p:{pid}".encode()) for pid, p in PLATFORMS.items() if p.get("enabled")]
+    if not buttons:
+        return "**No platform is set up yet.**", []
+    return "**Select a platform**", _rows(buttons)
+
+
+def _view_exams(pid):
+    p = PLATFORMS[pid]
+    buttons = [Button.inline(label, data=f"m:e:{pid}:{key}".encode()) for key, label in _exams_of(p).items()]
+    return f"**{p['label']}**\nSelect an exam", _rows(buttons) + [[Button.inline("⬅ Back", data=b"m:h")]]
+
+
+def _view_ranges(pid, key):
+    p = PLATFORMS[pid]
+    label = _exams_of(p).get(key, key)
+    row = [Button.inline(text, data=f"m:r:{pid}:{key}:{how}".encode()) for text, how in (("1-20", "20"), ("1-40", "40"), ("All", "all"))]
+    return f"**{label}**\nHow many tests?", [row, [Button.inline("⬅ Back", data=f"m:p:{pid}".encode())]]
 
 
 @bot.on(events.NewMessage(pattern=r"/menu"))
 async def menu_cmd(event):
-    """/menu -> one button per exam. Press one, then send a test range such as 1-40."""
+    """/menu -> platform buttons. Tap a platform, then an exam, then 1-20, 1-40 or All."""
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
     try:
-        await event.respond("**Select an exam**", buttons=menu_buttons())
+        text, rows = _view_platforms()
+        m = await event.respond(text, buttons=rows or None)
+        if m is not None and rows:
+            _menu_touch(event.chat_id, m.id)
     finally:
         await remove_command(event)
 
 
-@bot.on(events.CallbackQuery(pattern=rb"menu:(\w+)"))
+@bot.on(events.CallbackQuery(pattern=rb"m:.*"))
 async def menu_click(event):
     if not allowed(event):
         await event.answer("Not allowed", alert=True)
         return
-    key = event.data_match.group(1).decode()
-    if key not in BASE_URIS:
-        await event.answer("Unknown exam", alert=True)
+    parts = event.data.decode().split(":")
+    chat_id, msg_id = event.chat_id, event.message_id
+    try:
+        kind = parts[1]
+        if kind == "h":
+            text, rows = _view_platforms()
+        elif kind == "p" and PLATFORMS[parts[2]].get("enabled"):
+            text, rows = _view_exams(parts[2])
+        elif kind == "e" and parts[3] in _exams_of(PLATFORMS[parts[2]]) and PLATFORMS[parts[2]].get("enabled"):
+            text, rows = _view_ranges(parts[2], parts[3])
+        elif kind == "r" and PLATFORMS[parts[2]].get("enabled") and parts[3] in _exams_of(PLATFORMS[parts[2]]):
+            await _menu_run(event, parts[2], parts[3], parts[4])
+            return
+        else:
+            raise KeyError(kind)
+    except (IndexError, KeyError):
+        await event.answer("This button is no longer valid", alert=True)
         return
     await event.answer()
-    old = _pending.pop(event.chat_id, None)
-    if old and old.get("prompt") is not None:
-        try:
-            await old["prompt"].delete()
-        except Exception:
-            pass
-    prompt = await event.respond(f"**Enter Test Range**\n{exam_label(key)}  |  for example: 1-40 or 1,2,5")
-    _pending[event.chat_id] = {"exam": key, "prompt": prompt, "time": time.time()}
+    await event.edit(text, buttons=rows)
+    _menu_touch(chat_id, msg_id)
 
 
-@bot.on(events.NewMessage(pattern=r"^\s*\d[\d,\s-]*$"))
-async def range_reply(event):
-    """A plain range (1-40) sent after pressing an exam button fetches that exam's tests."""
-    p = _pending.get(event.chat_id)
-    if not p or not allowed(event):
-        return
-    if time.time() - p["time"] > PENDING_SECONDS:
-        _pending.pop(event.chat_id, None)
-        return
-    _pending.pop(event.chat_id, None)
+async def _menu_run(event, pid, key, how):
+    """A range button was tapped: remove the menu and fetch."""
+    p = PLATFORMS[pid]
+    await event.answer()
+    _menu_forget(event.chat_id, event.message_id)
     try:
-        await _fetch_batch(event, p["exam"], event.raw_text)
-    finally:
-        await remove_command(event)
-        if p.get("prompt") is not None:
-            try:
-                await p["prompt"].delete()
-            except Exception:
-                pass
+        await event.delete()
+    except Exception as e:
+        print("could not delete the menu:", repr(e))
+    if how in ("20", "40"):
+        ids = [str(i) for i in range(1, int(how) + 1)]
+    else:
+        fn = p.get("all_ids")
+        ids = await fn(key) if fn else None
+        if not ids:
+            ids = [str(i) for i in range(1, ALL_LIMIT + 1)]
+    await p["fetch"](event, key, ids)
 
 
 # ===== MENU END =====
