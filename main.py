@@ -31,8 +31,11 @@ ALLOWED_CHATS = _parse_ids(os.getenv("ALLOWED_CHATS", ""))
 
 
 def allowed(event):
-    """You (OWNER_ID) anywhere, or anyone posting in a chat listed in ALLOWED_CHATS."""
-    return event.sender_id == OWNER_ID or event.chat_id in ALLOWED_CHATS
+    """You (OWNER_ID) anywhere, or anyone in a chat listed in ALLOWED_CHATS.
+    If OWNER_ID is a chat id (a negative number such as your channel), that chat is allowed too,
+    so the menu buttons work when you press them there."""
+    chat = getattr(event, "chat_id", None)
+    return event.sender_id == OWNER_ID or chat in ALLOWED_CHATS or (OWNER_ID < 0 and chat == OWNER_ID)
 
 
 # Error / status messages remove themselves after this many seconds (0 = keep them). Files are never deleted.
@@ -66,28 +69,19 @@ PIN_EXAM = os.getenv("PIN_EXAM", "1") != "0"
 # Nice names for the pinned exam-name message. Add your own lines: "fetch-name": "Name to show".
 # Anything not listed shows the /fetch name in capitals.
 EXAM_NAMES = {
-    "SBIPO": "SBI PO",
-    "SBI PO 2025 MAINS ":"SBI PO 2025 MAINS ",
-    "SBIPOPRE2027": "SBI PO Prelims 2027",
-    "SBIPOPRE2026": "SBI PO Prelims 2026",
-    "SBI PO 2026 PRE SELECTIONAL": "SBI PO 2026 PRE SELECTIONAL",
-    "SBI PO 2026 MAINS SELECTIONAL": "SBI PO 2026 MAINS SELECTIONAL",
-    "SBI PO 2026 MAINS": "SBI PO 2026 MAINS",
-    "SBICLERKPRE2020": "SBI Clerk Prelims 2020",
-    "SBICLERKPRE2022": "SBI Clerk Prelims 2022",
-    "SBICLERKMAIN": "SBI Clerk Mains",
-    "IBPSCLERKMAIN": "IBPS Clerk Mains",
-    "LICASSPRE": "LIC ASSISTANT PRE",
-    "PRACTICE": "PRACTICE QUESTIONS",
-    "NICLPRE": "NICL PRE",
-    "NICLMAIN": "NICL MAINS",
-    "NICLASE": "NICL ASSISTANT PRE",
-    "LICASM": "LIC ASSISTANT MAINS ",
-    "UCOBANKLBO": "UCO BANK LBO",
-    "RBIASSPRE": "RBI ASSISTANT PRE",
-    "RBIASSMAINS": "RBI ASSISTANT Mains",
-    "RBIASSPRESECTIONAL": "RBI ASSISTANT PRE Sectional",
-    "RBIASSMAINSSECTIONAL": "RBI ASSISTANT Mains Sectional",
+    "sbipo": "SBI PO",
+    "sbipopre19": "SBI PO Prelims 2019",
+    "sbipopre22": "SBI PO Prelims 2022",
+    "sbiclerkpre2020": "SBI Clerk Prelims 2020",
+    "sbiclerkpre2022": "SBI Clerk Prelims 2022",
+    "sbiclerkmain": "SBI Clerk Mains",
+    "ibpsclerkmain": "IBPS Clerk Mains",
+    "licasspre": "LIC ASSISTANT PRE",
+    "practice": "PRACTICE QUESTIONS",
+    "niclpre": "NICL PRE",
+    "niclmain": "NICL MAINS",
+    "niclase": "NICL ASSISTANT PRE",
+    "licasm": "LIC ASSISTANT MAINS ",
 }
 
 
@@ -210,6 +204,7 @@ async def start(event):
         "",
         "Send <code>/menu</code> to pick an exam from buttons",
         "Send <code>/fetch exam testid</code> for oliveboard",
+        "Send <code>/tb &lt;testbook link&gt;</code> for testbook",
         "Many tests: <code>/fetch exam 1,2,3</code> or <code>/fetch exam 1-6</code>",
         "Or send <code>/url &lt;full test link&gt;</code>",
         "",
@@ -276,8 +271,8 @@ BASE_URIS = {
     "sbiclsecmains": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiclsecmains&os=1&testid={test_id}",
     "sbiclsecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiclsecpre&testid={test_id}",
     "sbipo": "https://u1.oliveboard.in/exams/tests/?c=sbipo&testid={test_id}",
-    "sbipopre2027": "https://u1.oliveboard.in/exams/tests/?c=sbipopre19&testid={test_id}",
-    "sbipopre2026": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
+    "sbipopre19": "https://u1.oliveboard.in/exams/tests/?c=sbipopre19&testid={test_id}",
+    "sbipopre22": "https://u1.oliveboard.in/exams/tests/?c=sbipopre22&testid={test_id}",
     "sbiposecpre": "https://u1.oliveboard.in/exams/tests/?c=sbiposecpre&testid={test_id}",
     "sbiposecmains": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiposecmains&os=1&testid={test_id}",
     "licasspre": "https://u1.oliveboard.in/exams/tests/combined.php?c=licap&testid={test_id}",
@@ -286,15 +281,6 @@ BASE_URIS = {
     "niclmain": "https://u1.oliveboard.in/exams/tests/combined.php?c=niclm&testid={test_id}",
     "niclase": "https://u1.oliveboard.in/exams/tests/combined.php?c=licase&testid={test_id}",
     "licasm": "https://u1.oliveboard.in/exams/tests/combined.php?c=licasm1&testid={test_id}",
-    "ucobanklbo": "https://u1.oliveboard.in/exams/tests/combined.php?c=ucolbo&testid={test_id}",
-     "RbiAssPre": "https://u1.oliveboard.in/exams/tests/combined.php?c=rbiassistantp&testid={test_id}",
-    "RbiAssmains": "https://u1.oliveboard.in/exams/tests/combined.php?c=rbiassistantm&testid={test_id}",
-    "RbiAssPreSectional": "https://u1.oliveboard.in/exams/tests/?c=rbiasstpsec&testid={test_id}",
-    "RbiAssMainsSectional": "https://u1.oliveboard.in/exams/tests/?c=rbiasstmsec&testid={test_id}",
-    "SBI PO 2026 MAINS": "https://u1.oliveboard.in/exams/tests/combined.php?c=sbipo&testid={test_id}",
-    "SBI PO 2026 MAINS SELECTIONAL": "https://u1.oliveboard.in/exams/tests/nocw.php?c=sbiposecmains&os=1&testid={test_id}",
-    "SBI PO 2026 PRE SELECTIONAL": "https://u1.oliveboard.in/exams/tests/?c=sbiposecpre&testid={test_id}",
-    "SBI PO 2025 MAINS ": "https://u1.oliveboard.in/exams/tests/part.php?c=sbipo2020&testid={test_id}",
 }
 
 def _is_olive(url):
@@ -542,7 +528,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     return "ok"
 
 
-MAX_TESTS = 70     # max tests per /fetch command
+MAX_TESTS = 80     # max tests per /fetch command
 GAP_SECONDS = 2    # pause between tests (keeps Telegram and your Oliveboard account safe)
 
 
@@ -745,6 +731,12 @@ def _view_ranges(pid, key):
     return f"**{label}**\nHow many tests?", [row, [Button.inline("⬅ Back", data=f"m:p:{pid}".encode())]]
 
 
+@bot.on(events.NewMessage(pattern=r"/whoami"))
+async def whoami(event):
+    """Shows the user id and chat id the bot sees (use them for OWNER_ID and ALLOWED_CHATS in Render)."""
+    await notice(event, f"User ID: {event.sender_id}\nChat ID: {event.chat_id}\nAllowed: {'yes' if allowed(event) else 'no'}", reply=True)
+
+
 @bot.on(events.NewMessage(pattern=r"/menu"))
 async def menu_cmd(event):
     """/menu -> platform buttons. Tap a platform, then an exam, then 1-20, 1-40 or All."""
@@ -805,6 +797,226 @@ async def _menu_run(event, pid, key, how):
         if not ids:
             ids = [str(i) for i in range(1, ALL_LIMIT + 1)]
     await p["fetch"](event, key, ids)
+
+
+# ===== TESTBOOK (menu platform "TB") =====
+# Your Testbook token goes in the Render variable TB_AUTH (never in this file).
+#   /tb <test link or 24-character test id>   (several links/ids allowed, add "hn" for Hindi)
+#   /tbraw <test id>                          (sends the raw data Testbook returned, to inspect its fields)
+# Menu: TB -> exam -> 1-20 / 1-40 / All. Those buttons take the first 20 / 40 / all ids of the exam's list below.
+TB_AUTH = os.getenv("TB_AUTH", "").strip()
+TB_API = "https://api.testbook.com/api/v2/tests/{test_id}"
+TB_LANG = "hn" if os.getenv("TB_LANG", "en").strip().lower() in ("hn", "hindi") else "en"
+
+# Exams under the TB button.  "fetch-name": {"label": "Button text", "tests": ["test id", ...]}
+# A Testbook link looks like https://testbook.com/TS-ibps-rrb-clerk/tests/6a9aa83d1d30e55984e2ecb7 -> the id is the long code.
+TB_TESTS = {
+    "ibpsrrbclerk": {"label": "IBPS RRB Clerk", "tests": ["6a9aa83d1d30e55984e2ecb7"]},
+}
+
+_TB_ID = re.compile(r"[0-9a-fA-F]{24}")
+
+
+def tb_ids(text):
+    """Every 24-character test id found in a link / text, without repeats, in order."""
+    out = []
+    for m in _TB_ID.findall(text or ""):
+        m = m.lower()
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def tb_get(test_id):
+    """Blocking. Returns (data, 'ok') or (None, reason). The token is never shown in any message."""
+    if not TB_AUTH:
+        return None, "notoken"
+    try:
+        r = requests.get(
+            TB_API.format(test_id=test_id),
+            params={"auth_code": TB_AUTH, "X-Tb-Client": "web,1.2", "language": "English"},
+            timeout=40,
+        )
+    except requests.exceptions.RequestException:
+        return None, "network error"          # the library's error text contains the URL (and token): do not pass it on
+    if r.status_code in (401, 403):
+        return None, "login"
+    try:
+        js = r.json()
+    except ValueError:
+        return None, f"unexpected reply (HTTP {r.status_code})"
+    if not isinstance(js, dict) or not js.get("success", False) or not isinstance(js.get("data"), dict):
+        return None, "the test is not available in your account, or the ID is wrong"
+    return js["data"], "ok"
+
+
+def _tb_fix(text):
+    """//storage.googleapis.com/... -> https://storage.googleapis.com/... (without doubling an existing https:)."""
+    return re.sub(r"(?<!https:)(?<!http:)//storage\.googleapis\.com", "https://storage.googleapis.com", text or "")
+
+
+def tb_html(data, lang):
+    """One offline page: every section, every question (with its passage) and its options."""
+    un = htmllib.unescape
+    title = un(str(data.get("title") or "Test Questions"))
+    course = un(str(data.get("course") or ""))
+    page = [
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
+        f"<title>{htmllib.escape(title)}</title>",
+        '<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">',
+        "<style>body{font-family:'Roboto',sans-serif;background:#f4f4f9;color:#333;margin:0;padding:0}"
+        ".container{max-width:800px;margin:20px auto;padding:20px;background:#fff;border-radius:8px;box-shadow:0 4px 8px rgba(0,0,0,.1)}"
+        "h1{text-align:center;color:#4caf50}h2{text-align:center;color:#2196f3;font-size:1.2rem}"
+        ".question-box{margin:20px 0;padding:15px;background:#e8f5e9;border-left:5px solid #4caf50;border-radius:8px;overflow-x:auto}"
+        ".question-box h3{margin:0;font-size:1.2rem;color:#333}"
+        ".comp{font-size:1rem;color:#555;margin:10px 0;padding:10px;background:#f9f9f9;border-left:4px solid #2196f3;border-radius:5px}"
+        ".options{list-style-type:none;padding:0;margin:10px 0 0}"
+        ".options li{margin:5px 0;padding:10px 15px;background:#fff;border:1px solid #ccc;border-radius:5px}"
+        "img{max-width:100%;height:auto}footer{text-align:center;margin:20px 0;font-size:.8rem;color:#999}</style>",
+        '<script async src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/MathJax.js?config=TeX-MML-AM_CHTML"></script>',
+        '</head><body><div class="container">',
+        f"<h1>{htmllib.escape(title)}</h1>",
+    ]
+    if course:
+        page.append(f"<h2>Course: {htmllib.escape(course)}</h2>")
+    for section in data.get("sections") or []:
+        page.append(f"<h3>Section: {htmllib.escape(un(str(section.get('title') or 'Section')))}</h3>")
+        for i, q in enumerate(section.get("questions") or [], start=1):
+            body = q.get(lang) or q.get("en") or {}
+            page.append(f'<div class="question-box"><h3>Question {i}:</h3>')
+            comp = body.get("comp")
+            if comp:
+                page.append(f'<div class="comp">{_tb_fix(un(str(comp)))}</div>')
+            page.append(f"<p>{_tb_fix(un(str(body.get('value') or 'No question text available')))}</p><ul class='options'>")
+            for opt in body.get("options") or []:
+                page.append(f"<li>{_tb_fix(un(str((opt or {}).get('value') or '')))}</li>")
+            page.append("</ul></div>")
+    page.append(f"</div><footer>Powered by {WATERMARK_TEXT}</footer>{WATERMARK_HTML}</body></html>")
+    return "".join(page)
+
+
+async def tb_deliver(event, header, jobs, lang=None):
+    """jobs = [(number, test id)]. Posts the exam-name message, one file per test, then the summary list."""
+    lang = lang or TB_LANG
+    if not TB_AUTH:
+        await notice(event, "Testbook is not set up: add your token as the Render variable TB_AUTH.")
+        return
+    await post_header(event, header)
+    done, failed, info = [], {}, {}
+    for n, (num, tid) in enumerate(jobs, 1):
+        data, why = await asyncio.to_thread(tb_get, tid)
+        if data is None and why == "login":
+            await event.respond("Testbook login failed. Your TB_AUTH token has expired or is wrong. Update TB_AUTH and try again.")
+            failed[num] = "login failed"
+            break
+        if data is None:
+            failed[num] = why
+        else:
+            try:
+                html = await asyncio.to_thread(tb_html, data, lang)
+                title = clean_name(htmllib.unescape(str(data.get("title") or "Testbook Test"))) or "Testbook Test"
+                file_name = f"{title}@TOP_BANKER.html"
+                with open(file_name, "w", encoding="utf-8") as f:
+                    f.write(html)
+                caption = (
+                    f"**🐊--->[Test Name: {title}]**\n"
+                    f"**🌟--->[Test ID: {tid[:8]}…]**\n"
+                    "**🛑--->[Type: TESTBOOK]**\n**👉--->[ Powered by @TOP_BANKER ]**"
+                )
+                try:
+                    if CAPTION_STYLE:
+                        sent = await event.respond(fancy_caption(caption), file=file_name, parse_mode="html")
+                    else:
+                        sent = await event.respond(caption, file=file_name)
+                finally:
+                    os.remove(file_name)
+                info[num] = (getattr(sent, "id", None), title)
+                done.append(num)
+            except Exception as e:
+                print("testbook file failed:", type(e).__name__)
+                failed[num] = "the file could not be built"
+        if n < len(jobs):
+            await asyncio.sleep(GAP_SECONDS)
+    info = {k: v for k, v in info.items() if v[0]}
+    if len(jobs) > 1:
+        msg = f"Done: {len(done)}/{len(jobs)}"
+        if failed:
+            by = {}
+            for t, why in failed.items():
+                by.setdefault(why, []).append(t)
+            msg += "\nNot delivered:" + "".join(f"\n• {_ranges(v)}: {k}" for k, v in by.items())
+        await send_summary(event, msg, [num for num, _ in jobs], info)
+    elif failed:
+        await notice(event, f"Testbook: {list(failed.values())[0]}")
+
+
+def _tb_exams():
+    return {k: v["label"] for k, v in TB_TESTS.items()}
+
+
+async def tb_menu_fetch(event, exam, ids):
+    tests = TB_TESTS[exam]["tests"]
+    jobs = [(i, tests[int(i) - 1]) for i in ids if str(i).isdigit() and 1 <= int(i) <= len(tests)]
+    if not jobs:
+        await notice(event, "No tests are saved for this exam yet. Add test ids to TB_TESTS in main.py, or use /tb <link>.")
+        return
+    await tb_deliver(event, f"{TB_TESTS[exam]['label']}  |  Tests {_ranges([n for n, _ in jobs])}", jobs)
+
+
+async def tb_menu_all_ids(exam):
+    return [str(i) for i in range(1, len(TB_TESTS[exam]["tests"]) + 1)]
+
+
+PLATFORMS["p2"] = {"label": "TB", "enabled": bool(TB_AUTH), "exams": _tb_exams, "fetch": tb_menu_fetch, "all_ids": tb_menu_all_ids}
+
+
+@bot.on(events.NewMessage(pattern=r"(?s)/tb (.+)"))
+async def tb_cmd(event):
+    """/tb <Testbook link(s) or test id(s)> [hn]"""
+    if not allowed(event):
+        await notice(event, "Not allowed", reply=True)
+        return
+    try:
+        text = event.pattern_match.group(1)
+        ids = tb_ids(text)
+        if not ids:
+            await notice(event, "Send a Testbook test link or the 24-character test ID, for example: /tb https://testbook.com/.../tests/6a9aa83d1d30e55984e2ecb7")
+            return
+        lang = "hn" if re.search(r"(?<![a-z])(hn|hindi)(?![a-z])", text.lower()) else TB_LANG
+        jobs = [(str(i), t) for i, t in enumerate(ids, 1)]
+        await tb_deliver(event, f"TESTBOOK  |  Tests {_ranges([n for n, _ in jobs])}", jobs, lang)
+    finally:
+        await remove_command(event)
+
+
+@bot.on(events.NewMessage(pattern=r"(?s)/tbraw (.+)"))
+async def tb_raw(event):
+    """/tbraw <test id> -> the data Testbook returned, as a JSON file (use it to see which fields exist)."""
+    if not allowed(event):
+        await notice(event, "Not allowed", reply=True)
+        return
+    try:
+        ids = tb_ids(event.pattern_match.group(1))
+        if not ids:
+            await notice(event, "Send the 24-character test ID: /tbraw <test id>")
+            return
+        data, why = await asyncio.to_thread(tb_get, ids[0])
+        if data is None:
+            await notice(event, "Testbook login failed. Update TB_AUTH." if why == "login" else f"Testbook: {why}")
+            return
+        text = json.dumps(data, ensure_ascii=False, indent=1)
+        if TB_AUTH:
+            text = text.replace(TB_AUTH, "***")
+        path = f"tb_{ids[0]}.json"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            await event.respond(f"Raw Testbook data for {ids[0]}", file=path)
+        finally:
+            os.remove(path)
+    finally:
+        await remove_command(event)
 
 
 # ===== MENU END =====
