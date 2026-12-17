@@ -528,7 +528,7 @@ async def send_test(event, url, caption, exam, test_id, reasons=None, info=None)
     return "ok"
 
 
-MAX_TESTS = 80     # max tests per /fetch command
+MAX_TESTS = 70     # max tests per /fetch command
 GAP_SECONDS = 2    # pause between tests (keeps Telegram and your Oliveboard account safe)
 
 
@@ -827,6 +827,18 @@ def tb_ids(text):
     return out
 
 
+def _tb_token():
+    """TB_AUTH may be the token itself, or a pasted cookie string that contains it."""
+    t = TB_AUTH
+    m = re.search(r"auth_code=([^;\s]+)", t)
+    if m:
+        return m.group(1)
+    jwts = re.findall(r"eyJ[\w\-]+\.[\w\-]+\.[\w\-]*", t)
+    if jwts:
+        return max(jwts, key=len)
+    return t
+
+
 def tb_get(test_id):
     """Blocking. Returns (data, 'ok') or (None, reason). The token is never shown in any message."""
     if not TB_AUTH:
@@ -834,7 +846,8 @@ def tb_get(test_id):
     try:
         r = requests.get(
             TB_API.format(test_id=test_id),
-            params={"auth_code": TB_AUTH, "X-Tb-Client": "web,1.2", "language": "English"},
+            params={"auth_code": _tb_token(), "X-Tb-Client": "web,1.2", "language": "English"},
+            headers={"Cookie": TB_AUTH} if "=" in TB_AUTH else None,
             timeout=40,
         )
     except requests.exceptions.RequestException:
@@ -896,6 +909,241 @@ def tb_html(data, lang):
     return "".join(page)
 
 
+_TB_CORRECT = {"correctoption", "correctanswer", "correctans", "answer", "ans", "rightoption", "rightanswer", "correct", "correctopt", "correctindex", "correctchoice"}
+_TB_SOL = {"sol", "solution", "explanation", "solutiontext", "soln"}
+_TB_POS = {"posmarks", "positivemarks", "pos", "marks", "correctmarks", "mark"}
+_TB_NEG = {"negmarks", "negativemarks", "neg", "negative", "wrongmarks", "penalty"}
+_TB_TIME = {"duration", "totaltime", "testduration", "maxtime", "time"}
+
+
+def _tb_nk(k):
+    return re.sub(r"[^a-z]", "", str(k).lower())
+
+
+def _tb_find(d, names, depth=2):
+    """First non-empty value whose key matches names, looking inside nested dicts too."""
+    if not isinstance(d, dict):
+        return None
+    for k, v in d.items():
+        if _tb_nk(k) in names and v not in (None, "", [], {}):
+            return v
+    if depth > 0:
+        for v in d.values():
+            if isinstance(v, dict):
+                r = _tb_find(v, names, depth - 1)
+                if r is not None:
+                    return r
+    return None
+
+
+def _tb_num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _tb_text(v):
+    if isinstance(v, dict):
+        v = v.get("value") or v.get("text") or ""
+    return _tb_fix(htmllib.unescape(str(v or "")))
+
+
+def tb_payload(data):
+    """Testbook data -> compact dict for the offline interface. Finds the answer key, solutions, marks and time
+    by looking for the usual field names; whatever is not found stays empty (the page then says so)."""
+    sections, raw_keys, nopts = [], [], []
+    for sec in data.get("sections") or []:
+        qs = []
+        for q in sec.get("questions") or []:
+            en, hn = q.get("en") or {}, q.get("hn") or {}
+            base = en or hn
+            opts_raw = base.get("options") or []
+            o = {"en": [_tb_text(x) for x in (en.get("options") or [])], "hn": [_tb_text(x) for x in (hn.get("options") or [])]}
+            key = None
+            for i, x in enumerate(opts_raw):               # a flag on the option itself is unambiguous
+                if isinstance(x, dict) and any(_tb_nk(k) in ("iscorrect", "correct", "isanswer", "isright") and v in (True, 1, "1", "true", "True") for k, v in x.items()):
+                    key = ("idx", i)
+                    break
+            if key is None:
+                raw = _tb_find(q, _TB_CORRECT)
+                if isinstance(raw, list) and raw:
+                    raw = raw[0]
+                if isinstance(raw, bool):
+                    raw = None
+                if isinstance(raw, str) and len(raw.strip()) == 1 and raw.strip().isalpha():
+                    key = ("idx", ord(raw.strip().upper()) - 65)
+                elif isinstance(raw, str):
+                    for i, x in enumerate(opts_raw):
+                        if isinstance(x, dict) and raw in (str(x.get("_id")), str(x.get("id"))):
+                            key = ("idx", i)
+                            break
+                    if key is None and _tb_num(raw) is not None:
+                        key = ("num", int(_tb_num(raw)))
+                elif _tb_num(raw) is not None:
+                    key = ("num", int(_tb_num(raw)))
+            raw_keys.append(key)
+            nopts.append(len(o["en"]) or len(o["hn"]))
+            pos, neg = _tb_num(_tb_find(q, _TB_POS, 1)), _tb_num(_tb_find(q, _TB_NEG, 1))
+            qs.append({
+                "id": str(q.get("_id") or q.get("id") or ""),
+                "q": {"en": _tb_text(en.get("value")), "hn": _tb_text(hn.get("value"))},
+                "c": {"en": _tb_text(en.get("comp")), "hn": _tb_text(hn.get("comp"))},
+                "o": o,
+                "s": {"en": _tb_text(_tb_find(en, _TB_SOL, 1)), "hn": _tb_text(_tb_find(hn, _TB_SOL, 1))},
+                "p": pos, "n": abs(neg) if neg is not None else None,
+            })
+        sections.append({"title": htmllib.unescape(str(sec.get("title") or "Section")), "qs": qs})
+    # base of whole-number answers: a 0 means 0-based, a value equal to the option count means 1-based
+    nums = [k[1] for k in raw_keys if k and k[0] == "num"]
+    base = None
+    if nums:
+        if 0 in nums:
+            base = 0
+        elif max(nums) >= max(nopts or [0]) and max(nopts or [0]) > 0:
+            base = 1
+    flat = [q for sec in sections for q in sec["qs"]]
+    found = 0
+    for q, k, n in zip(flat, raw_keys, nopts):
+        c = 0
+        if k and k[0] == "idx" and 0 <= k[1] < n:
+            c = k[1] + 1
+        elif k and k[0] == "num" and base is not None:
+            c = k[1] + (1 if base == 0 else 0)
+            if not 1 <= c <= n:
+                c = 0
+        q["c_idx"] = c
+        found += 1 if c else 0
+    pos_all = [q["p"] for q in flat if q["p"]]
+    marks_found = bool(pos_all)
+    for q in flat:
+        q["p"] = q["p"] if q["p"] else 1.0
+        q["n"] = q["n"] if q["n"] is not None else (0.25 if not marks_found else 0.0)
+    mins = _tb_num(_tb_find(data, _TB_TIME, 1))
+    if mins and mins > 600:
+        mins = mins / 60.0                                   # looks like seconds
+    assumed = not mins
+    if assumed:
+        mins = max(10, round(len(flat) * 0.625))
+    return {
+        "title": htmllib.unescape(str(data.get("title") or "Testbook Test")),
+        "course": htmllib.unescape(str(data.get("course") or "")),
+        "minutes": mins, "time_assumed": assumed,
+        "has_key": found > 0, "key_count": found, "marks_assumed": not marks_found,
+        "has_hn": any(q["q"]["hn"] for q in flat),
+        "sections": sections,
+    }
+
+
+_TB_CSS = r"""
+*{box-sizing:border-box}body{margin:0;font-family:Roboto,Arial,sans-serif;background:#f3f6fb;color:#1b2a3a}
+.top{position:sticky;top:0;z-index:5;background:#1a56c9;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.top b{font-size:15px}#timer{font-weight:700;background:#0d3b91;border-radius:8px;padding:4px 10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;align-items:center}
+.chip{border:1px solid #c5d1e0;background:#fff;border-radius:18px;padding:6px 12px;font-size:13px;cursor:pointer}
+.chip.on{background:#1a56c9;color:#fff;border-color:#1a56c9}
+main{max-width:820px;margin:0 auto;padding:0 12px 120px}
+.card{background:#fff;border-radius:12px;padding:14px;box-shadow:0 1px 4px rgba(20,50,90,.15);overflow-x:auto}
+.comp{background:#eef4ff;border-left:4px solid #1a56c9;border-radius:6px;padding:10px;margin-bottom:10px;font-size:14px}
+.qt{font-size:16px;line-height:1.55;margin:6px 0 12px}
+.opt{display:flex;gap:10px;align-items:flex-start;border:1px solid #cfd8e6;border-radius:10px;padding:11px 12px;margin:8px 0;cursor:pointer;min-height:44px;background:#fff}
+.opt b{min-width:22px}.opt.sel{border-color:#1a56c9;background:#e8f0ff}.opt.ok{border-color:#12803c;background:#e8f6ee}.opt.bad{border-color:#c62828;background:#fdeaea}
+img{max-width:100%;height:auto}
+.acts{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #d5deea;padding:8px;display:flex;gap:6px;flex-wrap:wrap;justify-content:center;z-index:6}
+button{border:0;border-radius:8px;padding:10px 12px;font-size:14px;cursor:pointer;color:#fff;background:#1a56c9}
+button.g{background:#6b7785}button.o{background:#e08a00}button.r{background:#c62828}button.v{background:#12803c}
+#pal{position:fixed;inset:0;background:rgba(10,20,40,.55);display:none;z-index:9;align-items:flex-end;justify-content:center}
+#pal .sheet{background:#fff;width:100%;max-width:820px;max-height:85vh;overflow:auto;border-radius:14px 14px 0 0;padding:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:8px;margin:10px 0}
+.q{padding:10px 0;text-align:center;border-radius:8px;background:#e3e9f1;cursor:pointer;font-size:14px}
+.q.a{background:#12803c;color:#fff}.q.m{background:#6a3fb5;color:#fff}.q.n{background:#e8590c;color:#fff}.q.cur{outline:3px solid #1a56c9}
+.cards{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.sc{flex:1 1 130px;background:#fff;border-radius:12px;padding:12px;box-shadow:0 1px 4px rgba(20,50,90,.15)}
+.sc b{display:block;font-size:22px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden;font-size:13px}
+th{background:#1a56c9;color:#fff;padding:8px 6px}td{padding:8px 6px;text-align:center;border-top:1px solid #e3e9f1}
+.it{background:#fff;border-radius:12px;padding:12px 14px;margin:10px 0;border-left:5px solid #9aa7b5;box-shadow:0 1px 4px rgba(20,50,90,.15);overflow-x:auto}.it.c{border-left-color:#12803c}.it.w{border-left-color:#c62828}
+details{margin:6px 0}summary{color:#1a56c9;cursor:pointer}.note{background:#fff7e0;border:1px solid #f0d58a;border-radius:8px;padding:8px 10px;font-size:13px;margin:8px 0}
+"""
+
+_TB_JS = r"""
+var D=__DATA__,Q=[],lang='en',cur=0,ans={},mk={},seen={},tm={},submitted=false,t0=Date.now(),left=Math.round(D.minutes*60);
+D.sections.forEach(function(s,si){s.qs.forEach(function(q,i){q.si=si;q.no=i+1;Q.push(q);});});
+function $(i){return document.getElementById(i);}
+function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function L(o){return (o[lang]&&o[lang].length)?o[lang]:o.en&&o.en.length?o.en:o.hn;}
+function T(o){return o[lang]||o.en||o.hn||'';}
+function fmt(s){s=Math.max(0,Math.round(s));var m=Math.floor(s/60),x=s%60;return (m<10?'0':'')+m+':'+(x<10?'0':'')+x;}
+function typeset(){try{if(window.MathJax&&MathJax.Hub)MathJax.Hub.Queue(["Typeset",MathJax.Hub]);}catch(e){}}
+function stamp(){var n=Date.now();tm[cur]=(tm[cur]||0)+(n-t0);t0=n;}
+function chips(){var h='';D.sections.forEach(function(s,i){h+='<span class="chip'+(Q[cur].si===i?' on':'')+'" onclick="go('+Q.indexOf(s.qs[0])+')">'+esc(s.title)+'</span>';});
+  if(D.has_hn)h+='<span class="chip'+(lang==='en'?' on':'')+'" onclick="setLang(\'en\')">EN</span><span class="chip'+(lang==='hn'?' on':'')+'" onclick="setLang(\'hn\')">हि</span>';
+  h+='<span class="chip" onclick="pal()">Palette</span>';$('bar').innerHTML=h;}
+function render(){var q=Q[cur];seen[cur]=1;chips();var h='<div class="card"><b>'+esc(D.sections[q.si].title)+' &middot; Q'+q.no+'</b>';
+  if(T(q.c))h+='<div class="comp" style="margin-top:8px">'+T(q.c)+'</div>';
+  h+='<div class="qt">'+(T(q.q)||'No question text available')+'</div>';
+  L(q.o).forEach(function(o,i){var c='opt';if(submitted){if(q.c_idx===i+1)c+=' ok';else if(ans[cur]===i+1)c+=' bad';}else if(ans[cur]===i+1)c+=' sel';
+    h+='<div class="'+c+'" onclick="pick('+(i+1)+')"><b>'+String.fromCharCode(65+i)+'.</b><div>'+o+'</div></div>';});
+  if(submitted){h+='<details open><summary>Solution</summary><div>'+(T(q.s)||'Solution not available.')+'</div></details>';}
+  h+='</div>';$('card').innerHTML=h;
+  $('acts').innerHTML=submitted?'<button class="g" onclick="prev()">Previous</button><button class="g" onclick="res()">Result</button><button onclick="next()">Next</button>':
+   '<button class="g" onclick="prev()">Previous</button><button class="o" onclick="mark()">Mark &amp; Next</button><button class="r" onclick="clr()">Clear</button><button onclick="save()">Save &amp; Next</button><button class="v" onclick="ask()">Submit</button>';
+  typeset();window.scrollTo(0,0);}
+function go(i){stamp();cur=Math.max(0,Math.min(Q.length-1,i));render();}
+function next(){go(cur+1);}function prev(){go(cur-1);}
+function pick(i){if(submitted)return;ans[cur]=i;render();}
+function clr(){delete ans[cur];render();}
+function save(){mk[cur]&&0;go(cur+1);}
+function mark(){mk[cur]=1;go(cur+1);}
+function setLang(l){lang=l;render();}
+function pal(){var h='<div class="sheet"><b>Question palette</b><div class="grid">';
+  Q.forEach(function(q,i){var c='q';if(ans[i]&&mk[i])c+=' m';else if(ans[i])c+=' a';else if(mk[i])c+=' m';else if(seen[i])c+=' n';if(i===cur)c+=' cur';h+='<div class="'+c+'" onclick="closePal();go('+i+')">'+(i+1)+'</div>';});
+  h+='</div><small>Green answered &middot; Orange not answered &middot; Purple marked &middot; Grey not visited</small><div style="margin-top:10px"><button class="g" onclick="closePal()">Close</button> <button class="v" onclick="closePal();ask()">Submit</button></div></div>';
+  $('pal').innerHTML=h;$('pal').style.display='flex';}
+function closePal(){$('pal').style.display='none';}
+function ask(){var a=Object.keys(ans).length;if(window.confirm('Submit the test? Answered '+a+' of '+Q.length+'.'))submit();}
+function submit(){if(submitted)return;stamp();submitted=true;clearInterval(iv);closePal();res();}
+function stat(i){var q=Q[i],a=ans[i];if(!a)return 'u';if(!q.c_idx)return 'x';return a===q.c_idx?'c':'w';}
+function res(){var c=0,w=0,u=0,x=0,sc=0,mx=0,sec=D.sections.map(function(s){return {t:s.title,c:0,w:0,u:0,sc:0,tm:0};}),tt=0;
+  Q.forEach(function(q,i){var s=stat(i),r=sec[q.si];mx+=q.p;tt+=(tm[i]||0)/1000;r.tm+=(tm[i]||0)/1000;
+    if(s==='c'){c++;r.c++;sc+=q.p;r.sc+=q.p;}else if(s==='w'){w++;r.w++;sc-=q.n;r.sc-=q.n;}else{u++;r.u++;if(s==='x')x++;}});
+  var att=c+w,h='<h2 style="margin:12px 0 2px">'+esc(D.title)+'</h2><div class="cards">';
+  if(D.has_key)h+='<div class="sc"><span>Score</span><b>'+(Math.round(sc*100)/100)+' / '+(Math.round(mx*100)/100)+'</b></div><div class="sc"><span>Accuracy</span><b>'+(att?(c/att*100).toFixed(1):'0.0')+'%</b></div><div class="sc"><span>Correct</span><b>'+c+'</b></div><div class="sc"><span>Wrong</span><b>'+w+'</b></div>';
+  h+='<div class="sc"><span>Attempted</span><b>'+Object.keys(ans).length+' / '+Q.length+'</b></div><div class="sc"><span>Skipped</span><b>'+(Q.length-Object.keys(ans).length)+'</b></div><div class="sc"><span>Time spent</span><b>'+fmt(tt)+'</b></div></div>';
+  if(!D.has_key)h+='<div class="note">The answer key was not found in the data Testbook returned, so no score could be calculated.</div>';
+  else if(D.marks_assumed)h+='<div class="note">Marking scheme not found in the data: +1 for a right answer and -0.25 for a wrong one is assumed.</div>';
+  h+='<table><tr><th>Section</th><th>Score</th><th>Right</th><th>Wrong</th><th>Skipped</th><th>Time</th></tr>';
+  sec.forEach(function(r){h+='<tr><td>'+esc(r.t)+'</td><td>'+(D.has_key?Math.round(r.sc*100)/100:'-')+'</td><td>'+r.c+'</td><td>'+r.w+'</td><td>'+r.u+'</td><td>'+fmt(r.tm)+'</td></tr>';});
+  h+='</table><h3>Review</h3>';
+  Q.forEach(function(q,i){var s=stat(i);h+='<div class="it '+(s==='c'||s==='w'?s:'')+'"><b>'+esc(D.sections[q.si].title)+' &middot; Q'+q.no+'</b> <small>'+(s==='c'?'Correct':s==='w'?'Wrong':s==='x'?'Answered':'Skipped')+'</small>';
+    if(T(q.c))h+='<div class="comp" style="margin-top:6px">'+T(q.c)+'</div>';
+    h+='<div class="qt">'+T(q.q)+'</div>';
+    L(q.o).forEach(function(o,k){var cl='opt';if(q.c_idx===k+1)cl+=' ok';else if(ans[i]===k+1)cl+=' bad';h+='<div class="'+cl+'"><b>'+String.fromCharCode(65+k)+'.</b><div>'+o+'</div></div>';});
+    h+='<details><summary>Solution</summary><div>'+(T(q.s)||'Solution not available.')+'</div></details></div>';});
+  h+='<p><button onclick="location.reload()">Retake test</button></p>';
+  $('bar').innerHTML=D.has_hn?'<span class="chip'+(lang==='en'?' on':'')+'" onclick="setLang2(\'en\')">EN</span><span class="chip'+(lang==='hn'?' on':'')+'" onclick="setLang2(\'hn\')">हि</span>':'';
+  $('card').innerHTML=h;$('acts').style.display='none';window.scrollTo(0,0);typeset();}
+function setLang2(l){lang=l;res();}
+var iv=setInterval(function(){left--;$('timer').textContent=fmt(left);if(left<=0)submit();},1000);
+$('timer').textContent=fmt(left);render();
+"""
+
+
+def tb_page(data, lang="en"):
+    """Offline Testbook test: timer, sections, palette, mark for review, submit, result with answers and solutions."""
+    p = tb_payload(data)
+    js = json.dumps(p, ensure_ascii=True).replace("</", "<\\/")
+    note = []
+    if p["time_assumed"]:
+        note.append("Time limit not found in the data: %d minutes assumed." % p["minutes"])
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{htmllib.escape(p['title'])}</title><style>{_TB_CSS}</style>"
+        '<script async src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.7/MathJax.js?config=TeX-MML-AM_CHTML"></script></head><body>'
+        f'<div class="top"><b>{htmllib.escape(p["title"])}</b><span id="timer"></span></div><div class="bar" id="bar"></div>'
+        f'<main>{"".join(f"<div class=note>{n}</div>" for n in note)}<div id="card"></div></main><div class="acts" id="acts"></div><div id="pal" onclick="if(event.target===this)closePal()"></div>'
+        f"{WATERMARK_HTML}<script>{_TB_JS.replace('__DATA__', js)}</script></body></html>"
+    )
+
+
 async def tb_deliver(event, header, jobs, lang=None):
     """jobs = [(number, test id)]. Posts the exam-name message, one file per test, then the summary list."""
     lang = lang or TB_LANG
@@ -914,7 +1162,13 @@ async def tb_deliver(event, header, jobs, lang=None):
             failed[num] = why
         else:
             try:
-                html = await asyncio.to_thread(tb_html, data, lang)
+                try:
+                    html = await asyncio.to_thread(tb_page, data, lang)
+                    has_key = '"has_key": true' in html
+                except Exception as e:
+                    print("testbook interface failed:", type(e).__name__)
+                    html = await asyncio.to_thread(tb_html, data, lang)
+                    has_key = False
                 title = clean_name(htmllib.unescape(str(data.get("title") or "Testbook Test"))) or "Testbook Test"
                 file_name = f"{title}@TOP_BANKER.html"
                 with open(file_name, "w", encoding="utf-8") as f:
@@ -923,7 +1177,7 @@ async def tb_deliver(event, header, jobs, lang=None):
                     f"**🐊--->[Test Name: {title}]**\n"
                     f"**🌟--->[Test ID: {tid[:8]}…]**\n"
                     "**🛑--->[Type: TESTBOOK]**\n**👉--->[ Powered by @TOP_BANKER ]**"
-                )
+                ) + ("" if has_key else "\n\n🚨 WITHOUT ANSWERS")
                 try:
                     if CAPTION_STYLE:
                         sent = await event.respond(fancy_caption(caption), file=file_name, parse_mode="html")
@@ -971,6 +1225,50 @@ async def tb_menu_all_ids(exam):
 PLATFORMS["p2"] = {"label": "TB", "enabled": bool(TB_AUTH), "exams": _tb_exams, "fetch": tb_menu_fetch, "all_ids": tb_menu_all_ids}
 
 
+TB_FILE = "tb_tests.json"
+
+
+def _tb_load():
+    try:
+        with open(TB_FILE, encoding="utf-8") as f:
+            saved = json.load(f)
+        for k, v in saved.items():
+            ent = TB_TESTS.setdefault(k, {"label": v.get("label") or k.upper(), "tests": []})
+            for t in v.get("tests", []):
+                if t not in ent["tests"]:
+                    ent["tests"].append(t)
+    except Exception:
+        pass
+
+
+_tb_load()
+
+
+@bot.on(events.NewMessage(pattern=r"(?s)/tbadd (\w+)\s+(.+)"))
+async def tb_add(event):
+    """/tbadd <exam name> <links or test ids...>  -> saved under that exam; the menu's All button fetches them all."""
+    if not allowed(event):
+        await notice(event, "Not allowed", reply=True)
+        return
+    try:
+        name = event.pattern_match.group(1).lower()
+        ids = tb_ids(event.pattern_match.group(2))
+        if not ids:
+            await notice(event, "Send test links or 24-character test IDs after the exam name, for example: /tbadd ibpsrrbclerk <link> <link>")
+            return
+        ent = TB_TESTS.setdefault(name, {"label": name.upper(), "tests": []})
+        new = [t for t in ids if t not in ent["tests"]]
+        ent["tests"].extend(new)
+        try:
+            with open(TB_FILE, "w", encoding="utf-8") as f:
+                json.dump({k: {"label": v["label"], "tests": v["tests"]} for k, v in TB_TESTS.items()}, f)
+        except Exception as e:
+            print("could not save tb tests:", repr(e))
+        await notice(event, f"{ent['label']}: {len(new)} test(s) added, {len(ent['tests'])} saved in total. Use /menu → TB → {ent['label']} → All.")
+    finally:
+        await remove_command(event)
+
+
 @bot.on(events.NewMessage(pattern=r"(?s)/tb (.+)"))
 async def tb_cmd(event):
     """/tb <Testbook link(s) or test id(s)> [hn]"""
@@ -1006,8 +1304,9 @@ async def tb_raw(event):
             await notice(event, "Testbook login failed. Update TB_AUTH." if why == "login" else f"Testbook: {why}")
             return
         text = json.dumps(data, ensure_ascii=False, indent=1)
-        if TB_AUTH:
-            text = text.replace(TB_AUTH, "***")
+        for secret in {TB_AUTH, _tb_token()}:
+            if secret:
+                text = text.replace(secret, "***")
         path = f"tb_{ids[0]}.json"
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1795,47 +2094,4 @@ def build_basic(part1_page, url):
     return _wrap([modify_html(part1_page, url)], data, title)
 
 
-def solution_url(url):
-    q = parse_qs(urlparse(url).query)
-    c = q.get("c", [""])[0]
-    t = q.get("testid", [""])[0]
-    if not c or not t:
-        return None
-    return f"https://u1.oliveboard.in/exams/solution/index3.php?c={c}&testid={t}&from=test"
-
-
-def make_combined(part1_page, url):
-    """Blocking: fetch the solution page and build the combined file. None if it is not available."""
-    su = solution_url(url)
-    if not su:
-        return None
-    r = get_page(su)
-    if urlparse(r.url).netloc != "u1.oliveboard.in" or "questionssols" not in r.text:
-        return None
-    return build_combined(part1_page, r.text, url)
-# ===== COMBINE END =====
-
-
-# Tiny web server so Render's free Web Service sees an open port
-app = Flask(__name__)
-
-
-@app.route("/")
-def home():
-    return "ok"
-
-
-def run_web():
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-
-
-Thread(target=run_web, daemon=True).start()
-
-# Run the bot
-if WATCH_ON:
-    watch_start()
-print("Bot started...")
-bot.run_until_disconnected()
-
-# Copyright github.com/devgaganin
-# no part of this code/edits is allowed to use for commercial / sale purposes
+def solution_ur
