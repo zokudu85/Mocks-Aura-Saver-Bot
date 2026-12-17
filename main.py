@@ -2094,4 +2094,47 @@ def build_basic(part1_page, url):
     return _wrap([modify_html(part1_page, url)], data, title)
 
 
-def solution_ur
+def solution_url(url):
+    q = parse_qs(urlparse(url).query)
+    c = q.get("c", [""])[0]
+    t = q.get("testid", [""])[0]
+    if not c or not t:
+        return None
+    return f"https://u1.oliveboard.in/exams/solution/index3.php?c={c}&testid={t}&from=test"
+
+
+def make_combined(part1_page, url):
+    """Blocking: fetch the solution page and build the combined file. None if it is not available."""
+    su = solution_url(url)
+    if not su:
+        return None
+    r = get_page(su)
+    if urlparse(r.url).netloc != "u1.oliveboard.in" or "questionssols" not in r.text:
+        return None
+    return build_combined(part1_page, r.text, url)
+# ===== COMBINE END =====
+
+
+# Tiny web server so Render's free Web Service sees an open port
+app = Flask(__name__)
+
+
+@app.route("/")
+def home():
+    return "ok"
+
+
+def run_web():
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+
+
+Thread(target=run_web, daemon=True).start()
+
+# Run the bot
+if WATCH_ON:
+    watch_start()
+print("Bot started...")
+bot.run_until_disconnected()
+
+# Copyright github.com/devgaganin
+# no part of this code/edits is allowed to use for commercial / sale purposes
