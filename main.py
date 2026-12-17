@@ -1271,7 +1271,7 @@ async def tb_add(event):
 
 @bot.on(events.NewMessage(pattern=r"(?s)/tb (.+)"))
 async def tb_cmd(event):
-    """ <Testbook link(s) or test id(s)> [hn]"""
+    """/tb <Testbook link(s) or test id(s)> [hn]"""
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
