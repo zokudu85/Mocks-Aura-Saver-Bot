@@ -741,7 +741,7 @@ async def whoami(event):
 async def menu_cmd(event):
     """/menu -> platform buttons. Tap a platform, then an exam, then 1-20, 1-40 or All."""
     if not allowed(event):
-        await notice(event, "Not allowed", reply=True)
+        await notice(event, "", reply=True)
         return
     try:
         text, rows = _view_platforms()
@@ -1271,7 +1271,7 @@ async def tb_add(event):
 
 @bot.on(events.NewMessage(pattern=r"(?s)/tb (.+)"))
 async def tb_cmd(event):
-    """/tb <Testbook link(s) or test id(s)> [hn]"""
+    """ <Testbook link(s) or test id(s)> [hn]"""
     if not allowed(event):
         await notice(event, "Not allowed", reply=True)
         return
