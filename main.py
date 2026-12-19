@@ -464,17 +464,28 @@ def _ranges(ids):
 
 async def send_test(event, url, caption, exam, test_id, reasons=None, info=None):
     """Attempted test -> ONE offline HTML (all sections + result page) that never sends anything to Oliveboard."""
-    su = solution_url(url)
-    if not su:
+    candidates = solution_urls(url)
+    if not candidates:
         return await _fail(event, reasons, test_id, "The link must contain c= and testid=.", "the link is missing c= or testid=")
-    try:
-        sol = await asyncio.to_thread(get_page, su)
-        sol.raise_for_status()
-    except requests.exceptions.RequestException as e:
-        return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}: {e}", f"network error ({str(e)[:60]})")
-    if urlparse(sol.url).netloc != "u1.oliveboard.in":
-        await notice(event, "Login required. Your cookies have expired. Please update AUTH_CODE with fresh cookies.")
-        return "login"
+    sol = None
+    for cand in candidates:
+        try:
+            r = await asyncio.to_thread(get_page, cand)
+            r.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            if sol is None and cand == candidates[-1]:
+                return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}: {e}", f"network error ({str(e)[:60]})")
+            continue
+        if urlparse(r.url).netloc != "u1.oliveboard.in":
+            await notice(event, "Login required. Your cookies have expired. Please update AUTH_CODE with fresh cookies.")
+            return "login"
+        if sol is None:
+            sol = r
+        if "questionssols" in r.text:            # this address really holds the questions and answers
+            sol = r
+            break
+    if sol is None:
+        return await _fail(event, reasons, test_id, f"Failed to fetch test {test_id}.", "network error")
     have_sol = bool(await asyncio.to_thread(parse_solution, sol.text))
 
     try:
@@ -741,7 +752,7 @@ async def whoami(event):
 async def menu_cmd(event):
     """/menu -> platform buttons. Tap a platform, then an exam, then 1-20, 1-40 or All."""
     if not allowed(event):
-        await notice(event, "", reply=True)
+        await notice(event, "Not allowed", reply=True)
         return
     try:
         text, rows = _view_platforms()
@@ -916,6 +927,36 @@ _TB_NEG = {"negmarks", "negativemarks", "neg", "negative", "wrongmarks", "penalt
 _TB_TIME = {"duration", "totaltime", "testduration", "maxtime", "time"}
 
 
+def _tb_structure(data):
+    """Field names (and short samples) of the first section and first question: shows where answers/solutions/marks live."""
+    lines = ["TOP LEVEL: " + ", ".join(f"{k}={type(v).__name__}" for k, v in data.items())]
+
+    def walk(obj, path, depth):
+        if depth > 4:
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                sample = ""
+                if isinstance(v, (str, int, float, bool)) or v is None:
+                    sample = " = " + str(v).replace("\n", " ")[:40]
+                lines.append(f"{path}.{k} ({type(v).__name__}){sample}")
+                walk(v, f"{path}.{k}", depth + 1)
+        elif isinstance(obj, list) and obj:
+            lines.append(f"{path}[] has {len(obj)} items; first item:")
+            walk(obj[0], path + "[0]", depth + 1)
+
+    secs = data.get("sections") or []
+    lines.append(f"sections: {len(secs)}")
+    if secs:
+        first = {k: v for k, v in secs[0].items() if k != "questions"}
+        walk(first, "sections[0]", 2)
+        qs = secs[0].get("questions") or []
+        lines.append(f"sections[0].questions: {len(qs)}")
+        if qs:
+            walk(qs[0], "sections[0].questions[0]", 2)
+    return "\n".join(lines)
+
+
 def _tb_nk(k):
     return re.sub(r"[^a-z]", "", str(k).lower())
 
@@ -1025,7 +1066,23 @@ def tb_payload(data):
     assumed = not mins
     if assumed:
         mins = max(10, round(len(flat) * 0.625))
+    # section-wise mode: more than one section -> one section at a time, each with its own timer
+    sec_secs, found_all = [], True
+    for src, sec in zip(data.get("sections") or [], sections):
+        m = _tb_num(_tb_find(src, _TB_TIME, 1))
+        if m and m > 600:
+            m = m / 60.0
+        if m:
+            sec_secs.append(int(round(m * 60)))
+        else:
+            found_all = False
+            sec_secs.append(0)
+    if not found_all:                                        # no per-section time: share the total by question count
+        total = max(1, len(flat))
+        sec_secs = [max(60, int(round(mins * 60 * len(sec["qs"]) / total))) for sec in sections]
+    sectional = len(sections) > 1 and os.getenv("TB_SECTIONAL", "1") != "0"
     return {
+        "sectional": sectional, "sec_secs": sec_secs, "sec_time_assumed": not found_all,
         "title": htmllib.unescape(str(data.get("title") or "Testbook Test")),
         "course": htmllib.unescape(str(data.get("course") or "")),
         "minutes": mins, "time_assumed": assumed,
@@ -1065,7 +1122,7 @@ details{margin:6px 0}summary{color:#1a56c9;cursor:pointer}.note{background:#fff7
 """
 
 _TB_JS = r"""
-var D=__DATA__,Q=[],lang='en',cur=0,ans={},mk={},seen={},tm={},submitted=false,t0=Date.now(),left=Math.round(D.minutes*60);
+var D=__DATA__,Q=[],lang='en',cur=0,ans={},mk={},seen={},tm={},submitted=false,t0=Date.now(),secIdx=0,left=D.sectional?D.sec_secs[0]:Math.round(D.minutes*60);
 D.sections.forEach(function(s,si){s.qs.forEach(function(q,i){q.si=si;q.no=i+1;Q.push(q);});});
 function $(i){return document.getElementById(i);}
 function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -1085,9 +1142,9 @@ function render(){var q=Q[cur];seen[cur]=1;chips();var h='<div class="card"><b>'
   if(submitted){h+='<details open><summary>Solution</summary><div>'+(T(q.s)||'Solution not available.')+'</div></details>';}
   h+='</div>';$('card').innerHTML=h;
   $('acts').innerHTML=submitted?'<button class="g" onclick="prev()">Previous</button><button class="g" onclick="res()">Result</button><button onclick="next()">Next</button>':
-   '<button class="g" onclick="prev()">Previous</button><button class="o" onclick="mark()">Mark &amp; Next</button><button class="r" onclick="clr()">Clear</button><button onclick="save()">Save &amp; Next</button><button class="v" onclick="ask()">Submit</button>';
+   '<button class="g" onclick="prev()">Previous</button><button class="o" onclick="mark()">Mark &amp; Next</button><button class="r" onclick="clr()">Clear</button><button onclick="save()">Save &amp; Next</button><button class="v" onclick="ask()">'+(D.sectional?(secIdx<D.sections.length-1?'Submit Section':'Submit Test'):'Submit')+'</button>';
   typeset();window.scrollTo(0,0);}
-function go(i){stamp();cur=Math.max(0,Math.min(Q.length-1,i));render();}
+function go(i){i=Math.max(0,Math.min(Q.length-1,i));if(D.sectional&&!submitted&&Q[i].si!==secIdx)return;stamp();cur=i;render();}
 function next(){go(cur+1);}function prev(){go(cur-1);}
 function pick(i){if(submitted)return;ans[cur]=i;render();}
 function clr(){delete ans[cur];render();}
@@ -1095,11 +1152,14 @@ function save(){mk[cur]&&0;go(cur+1);}
 function mark(){mk[cur]=1;go(cur+1);}
 function setLang(l){lang=l;render();}
 function pal(){var h='<div class="sheet"><b>Question palette</b><div class="grid">';
-  Q.forEach(function(q,i){var c='q';if(ans[i]&&mk[i])c+=' m';else if(ans[i])c+=' a';else if(mk[i])c+=' m';else if(seen[i])c+=' n';if(i===cur)c+=' cur';h+='<div class="'+c+'" onclick="closePal();go('+i+')">'+(i+1)+'</div>';});
-  h+='</div><small>Green answered &middot; Orange not answered &middot; Purple marked &middot; Grey not visited</small><div style="margin-top:10px"><button class="g" onclick="closePal()">Close</button> <button class="v" onclick="closePal();ask()">Submit</button></div></div>';
+  Q.forEach(function(q,i){if(D.sectional&&!submitted&&q.si!==secIdx)return;var c='q';if(ans[i]&&mk[i])c+=' m';else if(ans[i])c+=' a';else if(mk[i])c+=' m';else if(seen[i])c+=' n';if(i===cur)c+=' cur';h+='<div class="'+c+'" onclick="closePal();go('+i+')">'+(D.sectional?q.no:i+1)+'</div>';});
+  h+='</div><small>Green answered &middot; Orange not answered &middot; Purple marked &middot; Grey not visited</small><div style="margin-top:10px"><button class="g" onclick="closePal()">Close</button> <button class="v" onclick="closePal();ask()">'+(D.sectional?(secIdx<D.sections.length-1?'Submit Section':'Submit Test'):'Submit')+'</button></div></div>';
   $('pal').innerHTML=h;$('pal').style.display='flex';}
 function closePal(){$('pal').style.display='none';}
-function ask(){var a=Object.keys(ans).length;if(window.confirm('Submit the test? Answered '+a+' of '+Q.length+'.'))submit();}
+function ask(){if(D.sectional){var n=0,t=0;Q.forEach(function(q,i){if(q.si===secIdx){t++;if(ans[i])n++;}});var last=secIdx>=D.sections.length-1;
+  if(window.confirm((last?'Submit the test? ':'Submit this section? You cannot come back to it. ')+'Answered '+n+' of '+t+'.'))subSec();return;}
+  var a=Object.keys(ans).length;if(window.confirm('Submit the test? Answered '+a+' of '+Q.length+'.'))submit();}
+function subSec(){stamp();if(secIdx>=D.sections.length-1){submit();return;}secIdx++;left=D.sec_secs[secIdx];cur=Q.indexOf(D.sections[secIdx].qs[0]);closePal();render();}
 function submit(){if(submitted)return;stamp();submitted=true;clearInterval(iv);closePal();res();}
 function stat(i){var q=Q[i],a=ans[i];if(!a)return 'u';if(!q.c_idx)return 'x';return a===q.c_idx?'c':'w';}
 function res(){var c=0,w=0,u=0,x=0,sc=0,mx=0,sec=D.sections.map(function(s){return {t:s.title,c:0,w:0,u:0,sc:0,tm:0};}),tt=0;
@@ -1122,8 +1182,9 @@ function res(){var c=0,w=0,u=0,x=0,sc=0,mx=0,sec=D.sections.map(function(s){retu
   $('bar').innerHTML=D.has_hn?'<span class="chip'+(lang==='en'?' on':'')+'" onclick="setLang2(\'en\')">EN</span><span class="chip'+(lang==='hn'?' on':'')+'" onclick="setLang2(\'hn\')">हि</span>':'';
   $('card').innerHTML=h;$('acts').style.display='none';window.scrollTo(0,0);typeset();}
 function setLang2(l){lang=l;res();}
-var iv=setInterval(function(){left--;$('timer').textContent=fmt(left);if(left<=0)submit();},1000);
-$('timer').textContent=fmt(left);render();
+function tshow(){$('timer').textContent=(D.sectional?D.sections[secIdx].title+' \u00b7 ':'')+fmt(left);}
+var iv=setInterval(function(){left--;tshow();if(left<=0){if(D.sectional)subSec();else submit();tshow();}},1000);
+tshow();render();
 """
 
 
@@ -1132,8 +1193,10 @@ def tb_page(data, lang="en"):
     p = tb_payload(data)
     js = json.dumps(p, ensure_ascii=True).replace("</", "<\\/")
     note = []
-    if p["time_assumed"]:
+    if p["time_assumed"] and not p["sectional"]:
         note.append("Time limit not found in the data: %d minutes assumed." % p["minutes"])
+    if p["sectional"]:
+        note.append("Section-wise test: one section at a time, and you cannot return to a submitted section." + (" Section times were not found in the data, so the total time is shared by question count." if p["sec_time_assumed"] else ""))
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{htmllib.escape(p['title'])}</title><style>{_TB_CSS}</style>"
@@ -1310,10 +1373,19 @@ async def tb_raw(event):
         path = f"tb_{ids[0]}.json"
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+        report = _tb_structure(data)
+        for secret in {TB_AUTH, _tb_token()}:
+            if secret:
+                report = report.replace(secret, "***")
+        rpath = f"tb_{ids[0]}_fields.txt"
+        with open(rpath, "w", encoding="utf-8") as f:
+            f.write(report)
         try:
+            await event.respond(f"Short field list for {ids[0]} (send this one to the developer; the JSON below is the full data)", file=rpath)
             await event.respond(f"Raw Testbook data for {ids[0]}", file=path)
         finally:
             os.remove(path)
+            os.remove(rpath)
     finally:
         await remove_command(event)
 
@@ -2007,7 +2079,7 @@ def build_combined(part1_page, sol_html, url):
         secs = []
         for i, x in enumerate(ssecs):
             t = table[i] if i < len(table) and table[i]["n"] == x["n"] else None
-            secs.append({"name": x["name"], "n": x["n"], "marks": t["marks"] if t else float(x["n"]), "minutes": t["minutes"] if t else 0})
+            secs.append({"name": x["name"], "n": x["n"], "marks": t["marks"] if t else float(x["n"]),"minutes": t["minutes"] if t else 0})
         for x in secs:
             if not x["minutes"]:
                 x["minutes"] = max(1, round(base_min * x["n"] / secs[0]["n"])) if base_min else max(1, x["n"] // 2)
@@ -2094,13 +2166,31 @@ def build_basic(part1_page, url):
     return _wrap([modify_html(part1_page, url)], data, title)
 
 
-def solution_url(url):
+def solution_urls(url):
+    """Solution page addresses to try, best first. Tests whose own address carries os=1 (combined.php, nocw.php,
+    ntpc, rrbalp...) keep os=1 in the solution address."""
     q = parse_qs(urlparse(url).query)
     c = q.get("c", [""])[0]
     t = q.get("testid", [""])[0]
     if not c or not t:
-        return None
-    return f"https://u1.oliveboard.in/exams/solution/index3.php?c={c}&testid={t}&from=test"
+        return []
+    os1 = q.get("os", [""])[0] == "1"
+    if not os1:
+        for tpl in BASE_URIS.values():
+            if re.search(r"[?&]c=" + re.escape(c) + r"(&|$)", tpl) and "os=1" in tpl:
+                os1 = True
+                break
+    base = "https://u1.oliveboard.in/exams/solution/index3.php"
+    out = []
+    if os1:
+        out += [f"{base}?c={c}&os=1&testid={t}&from=test", f"{base}?c={c}&os=1&testid={t}"]
+    out += [f"{base}?c={c}&testid={t}&from=test", f"{base}?c={c}&testid={t}"]
+    return out
+
+
+def solution_url(url):
+    urls = solution_urls(url)
+    return urls[0] if urls else None
 
 
 def make_combined(part1_page, url):
